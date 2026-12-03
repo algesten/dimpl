@@ -546,7 +546,7 @@ impl State {
 
         // Pre-compute whether we also need a key_share group selection, so
         // we can piggyback it on a cookie HRR (avoiding two sequential HRRs).
-        let our_groups: ArrayVec<NamedGroup, 4> = server
+        let our_groups: crate::types::NamedGroupVec = server
             .engine
             .config()
             .kx_groups()
@@ -638,10 +638,16 @@ impl State {
             }
         }
 
-        // Select key exchange: find first client key_share with a group we support
-        let matching_entry = key_shares
-            .iter()
-            .find(|entry| our_groups.contains(&entry.group));
+        // The opt-in transition policy ranks available shares by our preferences.
+        let matching_entry = if cfg!(feature = "pqc") {
+            our_groups
+                .iter()
+                .find_map(|preferred| key_shares.iter().find(|entry| entry.group == *preferred))
+        } else {
+            key_shares
+                .iter()
+                .find(|entry| our_groups.contains(&entry.group))
+        };
 
         let (selected_group, peer_key_range) = if let Some(entry) = matching_entry {
             (entry.group, entry.key_exchange_range.clone())
@@ -697,7 +703,7 @@ impl State {
             };
         };
 
-        // Start ECDHE key exchange
+        // Complete the server's key exchange (ECDHE or KEM encapsulation).
         let kx_group = server
             .engine
             .find_kx_group(selected_group)
@@ -705,24 +711,13 @@ impl State {
                 crate::CryptoError::KeyExchangeGroupNotFound(selected_group),
             ))?;
 
-        let kx_buf = server.engine.pop_buffer();
-        let key_exchange = kx_group
-            .start_exchange(kx_buf)
-            .map_err(Error::CryptoError)?;
-
-        // Store server's public key in extension_data
-        server.extension_data.clear();
-        let pub_key = key_exchange.pub_key();
-        let pub_key_start = server.extension_data.len();
-        server.extension_data.extend_from_slice(pub_key);
-        let pub_key_end = server.extension_data.len();
-
-        // Complete ECDHE with client's public key
         let peer_pub_key = &server.defragment_buffer[peer_key_range];
         let mut shared_secret = server.engine.pop_buffer();
-        key_exchange
-            .complete(peer_pub_key, &mut shared_secret)
+        kx_group
+            .complete_exchange(peer_pub_key, &mut server.extension_data, &mut shared_secret)
             .map_err(Error::CryptoError)?;
+        let pub_key_start = 0;
+        let pub_key_end = server.extension_data.len();
 
         server.shared_secret = Some(shared_secret);
 

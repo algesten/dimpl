@@ -131,8 +131,8 @@ pub struct Engine {
     /// appending to the current last buffer in queue_tx.
     datagram_sealed: bool,
 
-    /// The records that have been sent in the current flight.
-    flight_saved_records: ArrayVec<Entry, 12>,
+    /// Records in the current flight; count depends on MTU and key/certificate sizes.
+    flight_saved_records: Vec<Entry>,
 
     timers: HandshakeTimers,
 
@@ -245,7 +245,7 @@ impl Engine {
             received_record_numbers: ArrayVec::new(),
             handshake_ack_deadline: None,
             datagram_sealed: false,
-            flight_saved_records: ArrayVec::new(),
+            flight_saved_records: Vec::new(),
             timers,
             release_app_data: false,
             exporter_master_secret: None,
@@ -287,26 +287,35 @@ impl Engine {
         &mut self,
         transcript_bytes: &[u8],
         fragment: &[u8],
+        record_count: u64,
         timers: HandshakeTimers,
     ) {
         self.timers = timers;
         self.transcript.extend_from_slice(transcript_bytes);
-        let mut saved_fragment = self.pop_buffer();
-        saved_fragment.extend_from_slice(fragment);
-        self.flight_saved_records.push(Entry {
-            content_type: ContentType::Handshake,
-            epoch: 0,
-            send_seq: 0,
-            fragment_len: fragment.len(),
-            fragment: saved_fragment,
-            acked: false,
-        });
-        self.next_handshake_seq_no = 1;
-        // Advance past the record sequence used by the hybrid CH.
-        // Defense-in-depth: guard against epoch-0 sequence overflow.
-        if self.sequence_epoch_0.sequence_number < MAX_SEQUENCE_NUMBER {
-            self.sequence_epoch_0.sequence_number += 1;
+        let fragment_size = self.config.mtu() - 25;
+        for (index, body) in fragment[12..].chunks(fragment_size).enumerate() {
+            let mut saved_fragment = self.pop_buffer();
+            saved_fragment.extend_from_slice(&fragment[..6]);
+            saved_fragment.extend_from_slice(&((index * fragment_size) as u32).to_be_bytes()[1..]);
+            saved_fragment.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+            saved_fragment.extend_from_slice(body);
+            self.flight_saved_records.push(Entry {
+                content_type: ContentType::Handshake,
+                epoch: 0,
+                send_seq: index as u64,
+                fragment_len: saved_fragment.len(),
+                fragment: saved_fragment,
+                acked: false,
+            });
         }
+        self.next_handshake_seq_no = 1;
+        // Advance past all record sequences used by the hybrid CH.
+        // Defense-in-depth: guard against epoch-0 sequence overflow.
+        self.sequence_epoch_0.sequence_number = self
+            .sequence_epoch_0
+            .sequence_number
+            .saturating_add(record_count)
+            .min(MAX_SEQUENCE_NUMBER);
     }
 
     pub fn config(&self) -> &Config {

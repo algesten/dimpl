@@ -182,8 +182,21 @@ impl SupportedKxGroup for P384 {
 static KX_GROUP_X25519: X25519Kx = X25519Kx;
 static KX_GROUP_P256: P256 = P256;
 static KX_GROUP_P384: P384 = P384;
+#[cfg(feature = "pqc")]
+static KX_GROUP_X25519_MLKEM768: super::x25519_mlkem768::X25519MlKem768 =
+    super::x25519_mlkem768::X25519MlKem768;
 
-/// All supported key exchange groups.
+/// Supported groups in preference order with post-quantum key exchange enabled.
+#[cfg(feature = "pqc")]
+pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    &KX_GROUP_X25519_MLKEM768,
+    &KX_GROUP_P384,
+    &KX_GROUP_X25519,
+    &KX_GROUP_P256,
+];
+
+/// Classical groups in the original preference order.
+#[cfg(not(feature = "pqc"))]
 pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] =
     &[&KX_GROUP_X25519, &KX_GROUP_P256, &KX_GROUP_P384];
 

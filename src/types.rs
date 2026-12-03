@@ -79,8 +79,7 @@ impl Random {
 
 /// Elliptic curves and key exchange groups (RFC 8422, RFC 8446).
 ///
-/// Used for Elliptic Curve Diffie-Hellman Ephemeral (ECDHE) key exchange.
-/// The same named groups are used in both DTLS 1.2 and DTLS 1.3.
+/// Includes ECDHE groups shared by DTLS 1.2/1.3 and DTLS 1.3-only hybrid groups.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct NamedGroup(u16);
@@ -141,6 +140,8 @@ impl NamedGroup {
     pub const X25519: Self = Self(29);
     /// X448 (Curve448 for ECDHE).
     pub const X448: Self = Self(30);
+    /// X25519 combined with ML-KEM-768 (DTLS 1.3 only).
+    pub const X25519MLKEM768: Self = Self(0x11EC);
 
     /// Convert a wire format u16 value to a `NamedGroup`.
     pub const fn from_u16(value: u16) -> Self {
@@ -154,7 +155,7 @@ impl NamedGroup {
 
     /// Returns true if this is not a known TLS named group wire value.
     pub const fn is_unknown(&self) -> bool {
-        !matches!(*self, Self(1..=25 | 29..=30))
+        !matches!(*self, Self(1..=25 | 29..=30 | 0x11EC))
     }
 
     /// Parse a `NamedGroup` from wire format.
@@ -169,7 +170,7 @@ impl NamedGroup {
     }
 
     /// All recognized named groups (every non-`Unknown` variant).
-    pub const fn all() -> &'static [NamedGroup; 27] {
+    pub const fn all() -> &'static [NamedGroup; 28] {
         &[
             NamedGroup::Sect163k1,
             NamedGroup::Sect163r1,
@@ -198,15 +199,17 @@ impl NamedGroup {
             NamedGroup::Secp521r1,
             NamedGroup::X25519,
             NamedGroup::X448,
+            NamedGroup::X25519MLKEM768,
         ]
     }
 
     /// Supported named groups in preference order.
-    pub const fn supported() -> &'static [NamedGroup; 4] {
+    pub const fn supported() -> &'static [NamedGroup; 5] {
         &[
+            NamedGroup::X25519MLKEM768,
+            NamedGroup::Secp384r1,
             NamedGroup::X25519,
             NamedGroup::Secp256r1,
-            NamedGroup::Secp384r1,
             NamedGroup::Secp521r1,
         ]
     }
@@ -242,6 +245,7 @@ impl fmt::Debug for NamedGroup {
             NamedGroup::Secp521r1 => f.write_str("Secp521r1"),
             NamedGroup::X25519 => f.write_str("X25519"),
             NamedGroup::X448 => f.write_str("X448"),
+            NamedGroup::X25519MLKEM768 => f.write_str("X25519MLKEM768"),
             _ => f.debug_tuple("Unknown").field(&self.0).finish(),
         }
     }

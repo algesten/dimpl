@@ -28,6 +28,9 @@ rust-crypto = [
             "_crypto-common"
 ]
 
+# Opt-in post-quantum hybrid key exchange for the RustCrypto provider
+pqc = ["dep:ml-kem"]
+
 # Internal for all cryptos
 _crypto-common = ["dep:der", "dep:pkcs8", "dep:sec1", "dep:signature", "dep:spki", "dep:x509-cert"]
 
@@ -71,6 +74,7 @@ chacha20 = { version = "0.10", optional = true }
 ccm = { version = "0.6", default-features = false, optional = true }
 aes = { version = "0.9", optional = true }
 x25519-dalek = { version = "3", optional = true, features = ["getrandom", "static_secrets"] }
+ml-kem = { version = "0.3.3", optional = true, features = ["getrandom", "zeroize"] }
 
 # certificate generation
 rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs"], optional = true }

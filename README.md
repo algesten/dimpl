@@ -44,6 +44,11 @@ Four constructors control which DTLS version is used:
   - `TLS_CHACHA20_POLY1305_SHA256`
 - **AEAD**: AES‑GCM 128/256, ChaCha20‑Poly1305 (no CBC/EtM modes).
 - **Key exchange**: ECDHE (P‑256/P‑384), X25519
+- **Post-quantum key exchange**: RustCrypto's opt-in `pqc` feature prefers
+  X25519MLKEM768, P-384, X25519, P-256 for DTLS 1.3; DTLS 1.2 skips the hybrid group.
+  Initial DTLS 1.3 key shares include hybrid and P-384 when both are allowed.
+  Without `pqc`, existing preferences are unchanged. Certificate signatures remain ECDSA.
+  `pqc` does not enable a provider; use both `rust-crypto` and `pqc` for RustCrypto PQC.
 - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384
 - **DTLS‑SRTP**: Exports keying material for `SRTP_AEAD_AES_256_GCM`,
   `SRTP_AEAD_AES_128_GCM`, and `SRTP_AES128_CM_SHA1_80` ([RFC 5764], [RFC 7714]).

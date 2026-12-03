@@ -31,9 +31,11 @@ pub mod incoming;
 pub mod message;
 
 mod client;
+mod client_key_shares;
 mod engine;
 mod queue;
 mod server;
 
 pub use client::Client;
+pub(crate) use client_key_shares::ClientKeyShares;
 pub use server::Server;

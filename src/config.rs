@@ -659,17 +659,23 @@ impl ConfigBuilder {
                 None => true,
             }
         };
-        let kx_count = crypto_provider
-            .supported_kx_groups()
-            .filter(filtered_kx)
-            .count();
-        if kx_count == 0 {
-            if dtls12_needs_kx {
+        if dtls12_needs_kx {
+            let dtls12_kx_count = crypto_provider
+                .supported_kx_groups()
+                .filter(|kx| kx.supports_dtls12() && filtered_kx(kx))
+                .count();
+            if dtls12_kx_count == 0 {
                 return Err(Error::ConfigError(
                     ConfigError::NoDtls12KeyExchangeGroupsAfterFiltering,
                 ));
             }
-            if dtls13_needs_kx {
+        }
+        if dtls13_needs_kx {
+            let kx_count = crypto_provider
+                .supported_kx_groups()
+                .filter(filtered_kx)
+                .count();
+            if kx_count == 0 {
                 return Err(Error::ConfigError(
                     ConfigError::NoDtls13KeyExchangeGroupsAfterFiltering,
                 ));
@@ -992,6 +998,60 @@ mod tests {
             .expect("X25519-only should be accepted for DTLS 1.3-only config");
         let groups: Vec<_> = config.kx_groups().map(|g| g.name()).collect();
         assert_eq!(groups, &[NamedGroup::X25519]);
+    }
+
+    #[test]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+    fn hybrid_group_requires_dtls13() {
+        let provider = crate::crypto::rust_crypto::default_provider();
+        let result = Config::builder()
+            .with_crypto_provider(provider.clone())
+            .kx_groups(&[NamedGroup::X25519MLKEM768])
+            .build();
+        assert!(matches!(
+            result,
+            Err(Error::ConfigError(
+                ConfigError::NoDtls12KeyExchangeGroupsAfterFiltering
+            ))
+        ));
+        Config::builder()
+            .with_crypto_provider(provider)
+            .dtls12_cipher_suites(&[])
+            .kx_groups(&[NamedGroup::X25519MLKEM768])
+            .build()
+            .expect("hybrid-only DTLS 1.3 config");
+    }
+
+    #[test]
+    #[cfg(all(feature = "aws-lc-rs", feature = "pqc"))]
+    fn pqc_feature_does_not_enable_unsupported_provider_groups() {
+        let result = Config::builder()
+            .with_crypto_provider(crate::crypto::aws_lc_rs::default_provider())
+            .dtls12_cipher_suites(&[])
+            .kx_groups(&[NamedGroup::X25519MLKEM768])
+            .build();
+        assert!(matches!(
+            result,
+            Err(Error::ConfigError(
+                ConfigError::NoDtls13KeyExchangeGroupsAfterFiltering
+            ))
+        ));
+    }
+
+    #[test]
+    #[cfg(all(feature = "rust-crypto", not(feature = "pqc")))]
+    fn hybrid_group_unavailable_without_pqc() {
+        let result = Config::builder()
+            .with_crypto_provider(crate::crypto::rust_crypto::default_provider())
+            .dtls12_cipher_suites(&[])
+            .kx_groups(&[NamedGroup::X25519MLKEM768])
+            .build();
+        assert!(matches!(
+            result,
+            Err(Error::ConfigError(
+                ConfigError::NoDtls13KeyExchangeGroupsAfterFiltering
+            ))
+        ));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //! The provider system is organized into these main components:
 //!
 //! - **Cipher Suites** ([`SupportedDtls12CipherSuite`]): Factory for AEAD ciphers
-//! - **Key Exchange Groups** ([`SupportedKxGroup`]): Factory for ECDHE key exchanges
+//! - **Key Exchange Groups** ([`SupportedKxGroup`]): Factory for ECDHE and hybrid key exchanges
 //! - **Signature Verification** ([`SignatureVerifier`]): Verify signatures in certificates
 //! - **Key Provider** ([`KeyProvider`]): Parse and load private keys
 //! - **Secure Random** ([`SecureRandom`]): Cryptographically secure RNG
@@ -235,10 +235,12 @@ pub trait SigningKey: CryptoSafe {
 
 /// Active key exchange instance (ephemeral keypair for one handshake).
 pub trait ActiveKeyExchange: CryptoSafe {
-    /// Get the public key for this exchange.
+    /// Get the public key share for this exchange.
     fn pub_key(&self) -> &[u8];
 
-    /// Complete exchange with peer's public key, returning shared secret.
+    /// Complete exchange with the server's key share, writing the shared secret.
+    ///
+    /// For KEM-based groups the server share contains a ciphertext, not a public key.
     fn complete(self: Box<Self>, peer_pub: &[u8], out: &mut Buf) -> Result<(), CryptoError>;
 
     /// Get the named group for this exchange.
@@ -287,9 +289,34 @@ pub trait SupportedKxGroup: CryptoSafe {
     /// Named group for this key exchange group.
     fn name(&self) -> NamedGroup;
 
-    /// Start a new key exchange, generating ephemeral keypair.
+    /// Whether this group can be used for DTLS 1.2 ECDHE.
+    ///
+    /// KEM and hybrid groups defined only for DTLS 1.3 must return `false`.
+    fn supports_dtls12(&self) -> bool {
+        true
+    }
+
+    /// Start a client key exchange, generating an ephemeral keypair.
+    ///
+    /// ECDHE groups also use this for either role in DTLS 1.2.
     /// The provided `buf` will be used to store the public key.
     fn start_exchange(&self, buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError>;
+
+    /// Complete a server exchange with the client's key share.
+    ///
+    /// Replaces `public_key` with the server's key share and `shared_secret` with
+    /// the negotiated secret. The default implements ECDHE; KEM-based groups
+    /// override this to encapsulate to the client's public key.
+    fn complete_exchange(
+        &self,
+        peer_pub: &[u8],
+        public_key: &mut Buf,
+        shared_secret: &mut Buf,
+    ) -> Result<(), CryptoError> {
+        let exchange = self.start_exchange(std::mem::take(public_key))?;
+        public_key.extend_from_slice(exchange.pub_key());
+        exchange.complete(peer_pub, shared_secret)
+    }
 }
 
 /// Signature verification against certificates.
@@ -531,9 +558,11 @@ pub struct CryptoProvider {
     // =========================================================================
     // Shared components (used by both DTLS 1.2 and DTLS 1.3)
     // =========================================================================
-    /// Supported key exchange groups (P-256, P-384, X25519).
+    /// Implemented key exchange groups, in preference order.
     ///
-    /// Used for ECDHE key exchange in both DTLS versions.
+    /// This list determines the provider's capabilities, including hybrid key
+    /// exchange. Enabling `pqc` does not add groups to other providers.
+    /// DTLS 1.2 excludes groups whose `SupportedKxGroup::supports_dtls12` is false.
     pub kx_groups: &'static [&'static dyn SupportedKxGroup],
 
     /// Signature verification for certificates.

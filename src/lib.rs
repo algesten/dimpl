@@ -42,6 +42,11 @@
 //!   - `TLS_CHACHA20_POLY1305_SHA256`
 //! - **AEAD**: AES‑GCM 128/256, ChaCha20‑Poly1305 (no CBC/EtM modes).
 //! - **Key exchange**: ECDHE (P‑256/P‑384), X25519
+//! - **Post-quantum key exchange**: RustCrypto's opt-in `pqc` feature prefers
+//!   X25519MLKEM768, P-384, X25519, P-256 for DTLS 1.3; DTLS 1.2 skips the hybrid group.
+//!   Initial DTLS 1.3 key shares include hybrid and P-384 when both are allowed.
+//!   Without `pqc`, existing preferences are unchanged. Certificate signatures remain ECDSA.
+//!   `pqc` does not enable a provider; use both `rust-crypto` and `pqc` for RustCrypto PQC.
 //! - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384
 //! - **DTLS‑SRTP**: Exports keying material for `SRTP_AEAD_AES_256_GCM`,
 //!   `SRTP_AEAD_AES_128_GCM`, and `SRTP_AES128_CM_SHA1_80` ([RFC 5764], [RFC 7714]).
@@ -716,31 +721,35 @@ impl Dtls {
 
     fn handle_pending_auto_client(&mut self, packet: &[u8]) -> Result<(), Error> {
         // Auto-sense client: resolve version on first server response
-        let version = auto::server_hello_version(packet);
+        // unwrap: handle_pending_auto only calls this for ClientPending.
+        let Inner::ClientPending(cp) = self.inner.as_mut().unwrap() else {
+            unreachable!()
+        };
+        let version = cp.handle_packet(packet)?;
 
         // Check version before taking inner — returning an error
         // while inner is None would leave us unable to poll/timeout.
         if matches!(version, auto::DetectedVersion::Unknown) {
-            return Err(Error::UnexpectedMessage(
-                crate::UnexpectedMessageError::UnrecognizedAutoServerResponse,
-            ));
+            return Ok(());
         }
 
-        // unwrap: guarded by the matches! check above
+        // unwrap: inner was checked above and has not been taken.
         let inner = self.inner.take().unwrap();
         let Inner::ClientPending(cp) = inner else {
             unreachable!()
         };
-        let (hybrid, config, certificate, now, timers) = cp.into_parts();
+        let (hybrid, config, certificate, now, timers, packets) = cp.into_parts();
         match version {
             auto::DetectedVersion::Dtls12 => {
                 let mut client12 =
                     Client12::new_from_hybrid(hybrid, config, certificate, now, timers);
                 // Feed the HVR to Client12 — it enters
                 // AwaitHelloVerifyRequest and processes the cookie.
-                if let Err(e) = client12.handle_packet(packet) {
-                    self.inner = Some(Inner::Client12(client12));
-                    return Err(e);
+                for packet in packets {
+                    if let Err(e) = client12.handle_packet(&packet) {
+                        self.inner = Some(Inner::Client12(client12));
+                        return Err(e);
+                    }
                 }
                 self.inner = Some(Inner::Client12(client12));
                 Ok(())
@@ -748,9 +757,11 @@ impl Dtls {
             auto::DetectedVersion::Dtls13 => {
                 let mut client13 =
                     Client13::new_from_hybrid(hybrid, config, certificate, now, timers);
-                if let Err(e) = client13.handle_packet(packet) {
-                    self.inner = Some(Inner::Client13(client13));
-                    return Err(e);
+                for packet in packets {
+                    if let Err(e) = client13.handle_packet(&packet) {
+                        self.inner = Some(Inner::Client13(client13));
+                        return Err(e);
+                    }
                 }
                 self.inner = Some(Inner::Client13(client13));
                 Ok(())

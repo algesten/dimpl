@@ -153,6 +153,253 @@ fn dtls13_client_certificate_not_required() {
     complete_dtls13_handshake(&mut client, &mut server, now);
 }
 
+#[cfg(all(feature = "pqc", feature = "rust-crypto", feature = "rcgen"))]
+mod pqc {
+    use std::collections::VecDeque;
+
+    use dimpl::certificate::generate_self_signed_certificate;
+    use dimpl::crypto::rust_crypto;
+    use dimpl::{Config, NamedGroup, ProtocolVersion};
+
+    use super::*;
+
+    #[test]
+    fn pqc_transition_and_fragmentation() {
+        let classical = [
+            NamedGroup::X25519,
+            NamedGroup::Secp256r1,
+            NamedGroup::Secp384r1,
+        ];
+        for mtu in [200, 1150] {
+            for cookie in [false, true] {
+                for auto in [false, true] {
+                    // A default client/server must interoperate with PQC-only peers.
+                    check_pair(
+                        None,
+                        Some(NamedGroup::X25519MLKEM768),
+                        mtu,
+                        cookie,
+                        auto,
+                        false,
+                    );
+                    check_pair(
+                        Some(NamedGroup::X25519MLKEM768),
+                        None,
+                        mtu,
+                        cookie,
+                        auto,
+                        false,
+                    );
+                    for group in classical {
+                        // Mixed-capability peers must retain all classical exchanges.
+                        check_pair(None, Some(group), mtu, cookie, auto, false);
+                        check_pair(Some(group), None, mtu, cookie, auto, false);
+                    }
+                }
+                check_pair(None, None, mtu, cookie, true, true);
+            }
+        }
+    }
+
+    #[test]
+    fn pqc_auto_client_retransmits_mtu_bounded_client_hello() {
+        let now = Instant::now();
+        let mtu = 200;
+        let config = config(None, mtu, false);
+        let cert = || generate_self_signed_certificate().expect("certificate");
+        let mut client = Dtls::new_auto(Arc::clone(&config), cert(), now);
+        client.set_active(true);
+        let mut server = Dtls::new_13(config, cert(), now);
+        server.handle_timeout(now).expect("server timeout");
+        assert!(drain_outputs(&mut server).packets.is_empty());
+        client.handle_timeout(now).expect("client timeout");
+        let mut server_packets = Vec::new();
+        for packet in drain_outputs(&mut client).packets {
+            server.handle_packet(&packet).expect("ClientHello fragment");
+            server_packets.extend(drain_outputs(&mut server).packets);
+        }
+        for packet in server_packets {
+            if packet[0] == 22 && packet[13] == 2 {
+                client.handle_packet(&packet).expect("ServerHello fragment");
+                assert!(!drain_outputs(&mut client).connected);
+            }
+        }
+        assert_eq!(client.protocol_version(), Some(ProtocolVersion::DTLS1_3));
+        client
+            .handle_timeout(now + Duration::from_secs(2))
+            .expect("client retransmission");
+        let packets = drain_outputs(&mut client).packets;
+        assert!(packets.iter().all(|packet| packet.len() <= mtu));
+        assert!(
+            packets
+                .iter()
+                .filter(|packet| packet[0] == 22 && packet[13] == 1)
+                .count()
+                > 1,
+            "retransmitted ClientHello remains fragmented after auto-detection"
+        );
+    }
+
+    #[test]
+    fn pqc_fragmented_server_flight_retransmits() {
+        let now = Instant::now();
+        let config = config(None, 200, false);
+        let cert = || generate_self_signed_certificate().expect("certificate");
+        let mut client = Dtls::new_13(Arc::clone(&config), cert(), now);
+        client.set_active(true);
+        let mut server = Dtls::new_13(config, cert(), now);
+        server.handle_timeout(now).expect("server timeout");
+        assert!(drain_outputs(&mut server).packets.is_empty());
+        client.handle_timeout(now).expect("client timeout");
+        let mut server_packets = Vec::new();
+        for packet in drain_outputs(&mut client).packets {
+            server.handle_packet(&packet).expect("ClientHello fragment");
+            server_packets.extend(drain_outputs(&mut server).packets);
+        }
+        server
+            .handle_timeout(now)
+            .expect("arm server retransmission");
+        server_packets.extend(drain_outputs(&mut server).packets);
+        client
+            .handle_timeout(now)
+            .expect("arm client retransmission");
+        assert!(drain_outputs(&mut client).packets.is_empty());
+        assert!(server_packets.len() > 1, "fragmented server flight");
+        // Lose the first ServerHello fragment and reorder the remainder.
+        for packet in server_packets.into_iter().skip(1).rev() {
+            client
+                .handle_packet(&packet)
+                .expect("server flight fragment");
+            assert!(!drain_outputs(&mut client).connected);
+        }
+        complete_dtls13_handshake(&mut client, &mut server, now + Duration::from_secs(2));
+    }
+
+    fn config(group: Option<NamedGroup>, mtu: usize, cookie: bool) -> Arc<Config> {
+        let mut builder = Config::builder()
+            .with_crypto_provider(rust_crypto::default_provider())
+            .mtu(mtu)
+            .max_queue_tx(50)
+            .max_queue_rx(50)
+            .use_server_cookie(cookie);
+        if let Some(group) = group {
+            builder = builder.kx_groups(&[group]);
+            if group == NamedGroup::X25519MLKEM768 {
+                builder = builder.dtls12_cipher_suites(&[]);
+            }
+        }
+        Arc::new(builder.build().expect("config"))
+    }
+
+    fn check_pair(
+        client_group: Option<NamedGroup>,
+        server_group: Option<NamedGroup>,
+        mtu: usize,
+        cookie: bool,
+        auto: bool,
+        server12: bool,
+    ) {
+        let now = Instant::now();
+        let cert = || generate_self_signed_certificate().expect("certificate");
+        let client_config = config(client_group, mtu, cookie);
+        let server_config = config(server_group, mtu, cookie);
+        let mut client = if auto {
+            Dtls::new_auto(client_config, cert(), now)
+        } else {
+            Dtls::new_13(client_config, cert(), now)
+        };
+        client.set_active(true);
+        let mut server = if server12 {
+            Dtls::new_12(server_config, cert(), now)
+        } else {
+            Dtls::new_13(server_config, cert(), now)
+        };
+
+        let mut connected = [false; 2];
+        let mut keying_material = [None, None];
+        let mut packets = VecDeque::new();
+        for (index, endpoint) in [&mut client, &mut server].into_iter().enumerate() {
+            endpoint.handle_timeout(now).expect("timeout");
+            let out = drain_outputs(endpoint);
+            for packet in out.packets {
+                packets.push_back((1 - index, packet));
+            }
+        }
+        for _ in 0..1000 {
+            let Some((index, packet)) = packets.pop_front() else {
+                break;
+            };
+            assert!(packet.len() <= mtu, "packet exceeds MTU");
+            if !cookie
+                && !server12
+                && index == 1
+                && server_group == Some(NamedGroup::Secp384r1)
+                && packet[0] == 22
+                && packet[13] == 1
+            {
+                assert_eq!(&packet[17..19], &[0, 0], "P-384 must not need a retry");
+            }
+            let endpoint = if index == 0 { &mut client } else { &mut server };
+            endpoint.handle_packet(&packet).unwrap_or_else(|error| {
+                panic!(
+                    "{client_group:?}/{server_group:?}, mtu={mtu}, cookie={cookie}, \
+                     auto={auto}, server12={server12}, endpoint={index}, \
+                     packet={:?}: {error}",
+                    &packet[..packet.len().min(25)]
+                )
+            });
+            let out = drain_outputs(endpoint);
+            connected[index] |= out.connected;
+            if out.keying_material.is_some() {
+                keying_material[index] = out.keying_material;
+            }
+            for packet in out.packets {
+                // Reorder the fragmented ServerHello while auto-detection owns the flight.
+                if auto
+                    && mtu == 200
+                    && !server12
+                    && !cookie
+                    && matches!(client_group, None | Some(NamedGroup::X25519MLKEM768))
+                    && matches!(server_group, None | Some(NamedGroup::X25519MLKEM768))
+                {
+                    packets.push_front((1 - index, packet));
+                } else {
+                    packets.push_back((1 - index, packet));
+                }
+            }
+        }
+        assert_eq!(
+            connected,
+            [true, true],
+            "groups {client_group:?}/{server_group:?}, mtu={mtu}, cookie={cookie}, \
+             auto={auto}, server12={server12}"
+        );
+        assert!(keying_material[0].is_some());
+        assert_eq!(keying_material[0], keying_material[1]);
+        let version = if server12 {
+            ProtocolVersion::DTLS1_2
+        } else {
+            ProtocolVersion::DTLS1_3
+        };
+        assert_eq!(client.protocol_version(), Some(version));
+        assert_eq!(server.protocol_version(), Some(version));
+        for index in 0..2 {
+            let (sender, receiver) = if index == 0 {
+                (&mut client, &mut server)
+            } else {
+                (&mut server, &mut client)
+            };
+            sender
+                .send_application_data(b"pqc transition")
+                .expect("send");
+            for packet in drain_outputs(sender).packets {
+                receiver.handle_packet(&packet).expect("application packet");
+                assert_eq!(drain_outputs(receiver).app_data, [b"pqc transition"]);
+            }
+        }
+    }
+}
+
 #[test]
 fn dtls13_basic_handshake() {
     use dimpl::certificate::generate_self_signed_certificate;

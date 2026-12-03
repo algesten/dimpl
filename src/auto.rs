@@ -1,9 +1,7 @@
 /// Version detection and hybrid ClientHello for auto-sensing DTLS endpoints.
 ///
-/// `server_hello_version` does lightweight parsing of the first record in a
-/// datagram. It looks for a `HelloVerifyRequest` or a `ServerHello` with the
-/// `supported_versions` extension to decide between DTLS 1.2 and 1.3 for the
-/// client auto-sense path.
+/// The client detects the version from HelloVerifyRequest or ServerHello's
+/// supported_versions extension, buffering fragmented ServerHello records.
 ///
 /// [`HybridClientHello`] constructs a ClientHello compatible with both
 /// DTLS 1.2 and 1.3 servers: it offers both versions cipher suites and
@@ -21,18 +19,16 @@ use std::time::Instant;
 use arrayvec::ArrayVec;
 
 use crate::buffer::Buf;
-use crate::crypto::ActiveKeyExchange;
 use crate::dtls12::message::Cookie;
+use crate::dtls13::ClientKeyShares;
 use crate::dtls13::message::KeyShareClientHello;
-use crate::dtls13::message::KeyShareEntry;
 use crate::dtls13::message::Random;
 use crate::dtls13::message::SignatureAlgorithmsExtension;
 use crate::dtls13::message::SupportedGroupsExtension;
 use crate::dtls13::message::UseSrtpExtension;
 use crate::dtls13::message::{Extension, ExtensionType};
 use crate::timer::HandshakeTimers;
-use crate::types::NamedGroup;
-use crate::{Config, CryptoError, DtlsCertificate, Error, Output, SeededRng, TimeoutError};
+use crate::{Config, DtlsCertificate, Error, Output, SeededRng, TimeoutError};
 // Extension type constants
 const EXT_SUPPORTED_GROUPS: u16 = 0x000A;
 const EXT_EC_POINT_FORMATS: u16 = 0x000B;
@@ -62,8 +58,8 @@ pub(crate) struct HybridClientHello {
     /// Client random used in the ClientHello.
     pub random: Random,
 
-    /// ECDHE private key from the key_share extension.
-    pub active_key_exchange: Option<Box<dyn ActiveKeyExchange>>,
+    /// Ephemeral key exchange state from the key_share extension.
+    pub active_key_exchange: Option<ClientKeyShares>,
 
     cipher_suites: ArrayVec<u16, 16>,
     cookie: Cookie,
@@ -77,9 +73,11 @@ pub(crate) struct HybridClientHello {
 
     /// DTLS handshake fragment: msg_type(1) + length(3) + message_seq(2)
     ///     + fragment_offset(3) + fragment_length(3) + CH body.
-    ///     Used by [`wire_packet`](Self::wire_packet) to build the on-wire record
+    ///     Used by [`wire_packets`](Self::wire_packets) to build the on-wire records
     ///     and by `Client12::new_from_hybrid` for transcript injection.
     pub handshake_fragment: Buf,
+    /// Number of epoch-0 records sent before handing off to a versioned client.
+    pub record_count: u64,
 }
 
 impl HybridClientHello {
@@ -93,12 +91,8 @@ impl HybridClientHello {
         let mut rng = SeededRng::new(config.rng_seed(), config.crypto_provider().secure_random);
         let random = Random::new(&mut rng)?;
 
-        // Start ECDHE key exchange with the first supported group (filtered)
-        let group = config.kx_groups().next().ok_or(Error::CryptoError(
-            CryptoError::NoSupportedKeyExchangeGroups,
-        ))?;
-        let kx_buf = Buf::new();
-        let key_exchange = group.start_exchange(kx_buf).map_err(Error::CryptoError)?;
+        let key_exchange =
+            ClientKeyShares::new(config, None, Buf::new()).map_err(Error::CryptoError)?;
 
         // cipher_suites: 1.3 suites first, then non-PSK DTLS 1.2 suites.
         // The DTLS 1.2 fallback (`Client12::new_from_hybrid`) is
@@ -128,25 +122,16 @@ impl HybridClientHello {
 
         // 2. supported_groups (filtered by config)
         let start = ext_buf.len();
-        let groups: ArrayVec<NamedGroup, 4> = config.kx_groups().map(|g| g.name()).collect();
+        let groups = config.kx_groups().map(|g| g.name()).collect();
         let sg = SupportedGroupsExtension { groups };
         sg.serialize(&mut ext_buf);
         ext_entries.push((EXT_SUPPORTED_GROUPS, start, ext_buf.len()));
 
-        // 3. key_share (ECDHE public key)
-        let pub_key = key_exchange.pub_key();
+        // 3. key_share
         let mut key_data = Buf::new();
-        let pub_key_start = key_data.len();
-        key_data.extend_from_slice(pub_key);
-        let pub_key_end = key_data.len();
+        let ks = key_exchange.write_public_keys(&mut key_data);
 
         let start = ext_buf.len();
-        let mut entries = ArrayVec::new();
-        entries.push(KeyShareEntry {
-            group: group.name(),
-            key_exchange_range: pub_key_start..pub_key_end,
-        });
-        let ks = KeyShareClientHello { entries };
         ks.serialize(&key_data, &mut ext_buf);
         ext_entries.push((EXT_KEY_SHARE, start, ext_buf.len()));
 
@@ -192,6 +177,7 @@ impl HybridClientHello {
             mtu: config.mtu(),
             transcript_bytes: Buf::new(),
             handshake_fragment: Buf::new(),
+            record_count: 0,
         };
         let mut ch_body = Buf::new();
         hello.serialize(&mut ch_body);
@@ -215,6 +201,7 @@ impl HybridClientHello {
 
         hello.transcript_bytes = transcript_bytes;
         hello.handshake_fragment = handshake_fragment;
+        hello.record_count = ch_body.len().div_ceil(config.mtu() - 25) as u64;
         Ok(hello)
     }
 
@@ -234,14 +221,9 @@ impl HybridClientHello {
     }
 
     /// Replace the public key share when HRR selects a different group.
-    pub fn set_key_share(&mut self, group: NamedGroup, public_key: &[u8]) {
+    pub fn set_key_share(&mut self, key_share: &KeyShareClientHello, public_keys: &[u8]) {
         self.set_extension(EXT_KEY_SHARE, |data| {
-            let mut entries = ArrayVec::new();
-            entries.push(KeyShareEntry {
-                group,
-                key_exchange_range: 0..public_key.len(),
-            });
-            KeyShareClientHello { entries }.serialize(public_key, data);
+            key_share.serialize(public_keys, data);
         });
     }
 
@@ -297,17 +279,26 @@ impl HybridClientHello {
         }
     }
 
-    /// Build the full wire-format DTLSPlaintext record for the hybrid CH.
-    pub fn wire_packet(&self) -> Buf {
-        let mut pkt = Buf::new();
-        // DTLSPlaintext header: content_type(1) + version(2) + epoch(2) + seq(6) + length(2)
-        pkt.push(0x16); // Handshake
-        pkt.extend_from_slice(&0xFEFDu16.to_be_bytes()); // DTLS 1.2
-        pkt.extend_from_slice(&0u16.to_be_bytes()); // epoch 0
-        pkt.extend_from_slice(&[0u8; 6]); // sequence 0
-        pkt.extend_from_slice(&(self.handshake_fragment.len() as u16).to_be_bytes());
-        pkt.extend_from_slice(&self.handshake_fragment);
-        pkt
+    /// Build MTU-bounded DTLSPlaintext records for the hybrid CH.
+    pub fn wire_packets(&self, mtu: usize) -> Vec<Buf> {
+        let body = &self.handshake_fragment[12..];
+        let fragment_size = mtu - 25;
+        body.chunks(fragment_size)
+            .enumerate()
+            .map(|(index, fragment)| {
+                let mut pkt = Buf::new();
+                pkt.push(0x16); // Handshake
+                pkt.extend_from_slice(&0xFEFDu16.to_be_bytes());
+                pkt.extend_from_slice(&0u16.to_be_bytes()); // epoch 0
+                pkt.extend_from_slice(&(index as u64).to_be_bytes()[2..]);
+                pkt.extend_from_slice(&((12 + fragment.len()) as u16).to_be_bytes());
+                pkt.extend_from_slice(&self.handshake_fragment[..6]);
+                pkt.extend_from_slice(&((index * fragment_size) as u32).to_be_bytes()[1..]);
+                pkt.extend_from_slice(&(fragment.len() as u32).to_be_bytes()[1..]);
+                pkt.extend_from_slice(fragment);
+                pkt
+            })
+            .collect()
     }
 }
 
@@ -317,10 +308,11 @@ pub(crate) struct ClientPending {
     hybrid: HybridClientHello,
     config: Arc<Config>,
     certificate: DtlsCertificate,
-    /// Pre-built wire packet (record header + handshake fragment).
-    wire_packet: Buf,
-    /// Whether the wire_packet hasn't been polled yet.
-    needs_send: bool,
+    /// Pre-built records, fragmented to the configured MTU.
+    wire_packets: Vec<Buf>,
+    next_packet: usize,
+    received_packets: Vec<Buf>,
+    server_hello_body: Buf,
     /// Last time handle_timeout was called.
     last_now: Instant,
     timers: HandshakeTimers,
@@ -335,16 +327,18 @@ impl ClientPending {
         now: Instant,
     ) -> Result<Self, Error> {
         let hybrid = HybridClientHello::new(&config)?;
-        let wire_packet = hybrid.wire_packet();
         let mut rng = SeededRng::new(config.rng_seed(), config.crypto_provider().secure_random);
         let mut timers = HandshakeTimers::new(&config, &mut rng);
         timers.begin_flight(&mut rng);
+        let wire_packets = hybrid.wire_packets(config.mtu());
         Ok(ClientPending {
             hybrid,
             config,
             certificate,
-            wire_packet,
-            needs_send: true,
+            wire_packets,
+            next_packet: 0,
+            received_packets: Vec::new(),
+            server_hello_body: Buf::new(),
             last_now: now,
             timers,
             rng,
@@ -367,22 +361,23 @@ impl ClientPending {
                 })
             })?;
         if resend {
-            self.needs_send = true;
+            self.next_packet = 0;
         }
         Ok(())
     }
 
     pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> Output<'a> {
-        if self.needs_send {
-            let len = self.wire_packet.len();
+        if let Some(packet) = self.wire_packets.get(self.next_packet) {
+            let len = packet.len();
             if buf.len() < len {
-                // Keep needs_send armed so the packet is emitted on retry.
                 return Output::BufferTooSmall { needed: len };
             }
-            self.needs_send = false;
-            buf[..len].copy_from_slice(&self.wire_packet);
-            self.timers.start_handshake(self.last_now);
-            self.timers.flight_sent(self.last_now);
+            self.next_packet += 1;
+            buf[..len].copy_from_slice(packet);
+            if self.next_packet == self.wire_packets.len() {
+                self.timers.start_handshake(self.last_now);
+                self.timers.flight_sent(self.last_now);
+            }
             return Output::Packet(&buf[..len]);
         }
         let next = self.timers.poll_timeout(self.last_now);
@@ -395,7 +390,7 @@ impl ClientPending {
 
     pub fn close(&mut self) -> Result<(), Error> {
         self.closed = true;
-        self.needs_send = false;
+        self.next_packet = self.wire_packets.len();
         self.timers.stop();
         Ok(())
     }
@@ -408,6 +403,7 @@ impl ClientPending {
         DtlsCertificate,
         Instant,
         HandshakeTimers,
+        Vec<Buf>,
     ) {
         // Bind the fields first: CodeQL treats a tuple holding `self.certificate`
         // directly as sensitive data and taints every element, including `config`.
@@ -417,10 +413,116 @@ impl ClientPending {
             certificate,
             last_now,
             timers,
+            mut received_packets,
             ..
         } = self;
-        (hybrid, config, certificate, last_now, timers)
+        // Complete ServerHello before replaying ciphertext, including records
+        // coalesced with its final fragment.
+        received_packets.sort_by_key(|packet| {
+            let ciphertext = packet.first().is_some_and(|byte| {
+                crate::dtls13::message::Dtls13Record::is_ciphertext_header(*byte)
+            });
+            let offset =
+                server_hello_fragment(packet).map_or(0, |(header, _)| header.fragment_offset);
+            (ciphertext, offset)
+        });
+        (
+            hybrid,
+            config,
+            certificate,
+            last_now,
+            timers,
+            received_packets,
+        )
     }
+
+    pub fn handle_packet(&mut self, packet: &[u8]) -> Result<DetectedVersion, Error> {
+        let version = server_hello_version(packet);
+        if version != DetectedVersion::Unknown {
+            self.buffer_packet(packet)?;
+            return Ok(version);
+        }
+        if packet
+            .first()
+            .is_some_and(|byte| crate::dtls13::message::Dtls13Record::is_ciphertext_header(*byte))
+        {
+            // Reordering can deliver the encrypted flight before ServerHello.
+            crate::dtls13::message::Dtls13Record::parse(packet, 0)
+                .map_err(|_| Error::IncompleteServerHello)?;
+            self.buffer_packet(packet)?;
+            return Ok(DetectedVersion::Unknown);
+        }
+
+        // A PQC ServerHello can span several records. Buffer and assemble only
+        // actual ServerHello fragments; do not mistake a partial extension list
+        // for a DTLS 1.2 response.
+        let (header, _) = server_hello_fragment(packet).ok_or(Error::UnexpectedMessage(
+            crate::UnexpectedMessageError::UnrecognizedAutoServerResponse,
+        ))?;
+        self.buffer_packet(packet)?;
+        let mut fragments: ArrayVec<_, 50> = ArrayVec::new();
+        for packet in &self.received_packets {
+            if let Some((other, body)) = server_hello_fragment(packet)
+                && other.message_seq == header.message_seq
+                && other.length == header.length
+            {
+                fragments
+                    .try_push((other, body))
+                    .map_err(|_| Error::ReceiveQueueFull)?;
+            }
+        }
+        fragments.sort_by_key(|(header, _)| header.fragment_offset);
+        let body = &mut self.server_hello_body;
+        body.clear();
+        for (header, fragment) in fragments {
+            let start = header.fragment_offset as usize;
+            if start > body.len() {
+                break;
+            }
+            let skip = body.len() - start;
+            if skip < fragment.len() {
+                body.extend_from_slice(&fragment[skip..]);
+            }
+        }
+        if body.len() != header.length as usize {
+            return Ok(DetectedVersion::Unknown);
+        }
+        server_hello_body_version(body).ok_or(Error::IncompleteServerHello)
+    }
+
+    fn buffer_packet(&mut self, packet: &[u8]) -> Result<(), Error> {
+        if self
+            .received_packets
+            .iter()
+            .any(|buffer| buffer.as_ref() == packet)
+        {
+            return Ok(());
+        }
+        if self.received_packets.len() >= self.config.max_queue_rx() {
+            return Err(Error::ReceiveQueueFull);
+        }
+        let mut buf = Buf::new();
+        buf.extend_from_slice(packet);
+        self.received_packets.push(buf);
+        Ok(())
+    }
+}
+
+fn server_hello_fragment(packet: &[u8]) -> Option<(crate::dtls13::message::Header, &[u8])> {
+    use crate::dtls13::message::{Dtls13Record, Handshake, MessageType};
+
+    let (_, record) = Dtls13Record::parse(packet, 0).ok()?;
+    if record.content_type != crate::types::ContentType::Handshake {
+        return None;
+    }
+    let (fragment, header) = Handshake::parse_header(&packet[record.fragment_range]).ok()?;
+    if header.msg_type != MessageType::ServerHello
+        || header.fragment_offset + header.fragment_length > header.length
+        || fragment.len() != header.fragment_length as usize
+    {
+        return None;
+    }
+    Some((header, fragment))
 }
 
 // =========================================================================
@@ -476,12 +578,18 @@ fn server_hello_version_inner(packet: &[u8]) -> Option<DetectedVersion> {
     if msg_type != 2 {
         return None;
     }
+    if record_body[6..9] != [0, 0, 0] || record_body[1..4] != record_body[9..12] {
+        return None;
+    }
 
     let fragment_len = ((record_body[9] as usize) << 16)
         | ((record_body[10] as usize) << 8)
         | (record_body[11] as usize);
     let body = record_body.get(12..12 + fragment_len)?;
+    server_hello_body_version(body)
+}
 
+fn server_hello_body_version(body: &[u8]) -> Option<DetectedVersion> {
     // ServerHello body:
     //   server_version(2) + random(32) + session_id_len(1) + session_id + ...
     if body.len() < 35 {
@@ -516,6 +624,9 @@ fn server_hello_version_inner(packet: &[u8]) -> Option<DetectedVersion> {
         let ext_type = u16::from_be_bytes([body[pos], body[pos + 1]]);
         let ext_len = u16::from_be_bytes([body[pos + 2], body[pos + 3]]) as usize;
         pos += 4;
+        if pos + ext_len > ext_end {
+            return None;
+        }
 
         if ext_type == 0x002B {
             // ServerHello supported_versions: just 2 bytes (selected_version)

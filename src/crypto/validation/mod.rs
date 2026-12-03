@@ -32,15 +32,22 @@ impl CryptoProvider {
 
     /// Returns an iterator over validated key exchange groups supported by dimpl.
     ///
+    /// Only groups implemented by this provider are returned. The `pqc` feature
+    /// alone does not imply that the provider supports post-quantum key exchange.
+    ///
     /// Only key exchange groups documented in lib.rs are returned:
     /// - X25519
     /// - P-256 (secp256r1)
     /// - P-384 (secp384r1)
+    /// - X25519MLKEM768 (DTLS 1.3 only)
     pub fn supported_kx_groups(&self) -> impl Iterator<Item = &'static dyn SupportedKxGroup> {
         self.kx_groups.iter().copied().filter(|kx| {
             matches!(
                 kx.name(),
-                NamedGroup::X25519 | NamedGroup::Secp256r1 | NamedGroup::Secp384r1
+                NamedGroup::X25519
+                    | NamedGroup::Secp256r1
+                    | NamedGroup::Secp384r1
+                    | NamedGroup::X25519MLKEM768
             )
         })
     }
@@ -100,7 +107,10 @@ impl CryptoProvider {
     /// Validate that ECDH cipher suites have matching key exchange groups.
     fn validate_kx_groups(&self) -> Result<(), Error> {
         if self.has_ecdh() {
-            let kx_count = self.supported_kx_groups().count();
+            let kx_count = self
+                .supported_kx_groups()
+                .filter(|kx| kx.supports_dtls12())
+                .count();
             if kx_count == 0 {
                 return Err(provider_error(
                     CryptoProviderValidationError::EcdhCipherSuitesWithoutKeyExchangeGroups,
@@ -370,26 +380,18 @@ impl CryptoProvider {
                     source: e,
                 })
             })?;
-            let bob = kx.start_exchange(Buf::new()).map_err(|e| {
-                provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
-                    group,
-                    source: e,
-                })
-            })?;
-
-            let alice_pub = alice.pub_key().to_vec();
-            let bob_pub = bob.pub_key().to_vec();
+            let mut bob_pub = Buf::new();
+            let mut bob_secret = Buf::new();
+            kx.complete_exchange(alice.pub_key(), &mut bob_pub, &mut bob_secret)
+                .map_err(|e| {
+                    provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                        group,
+                        source: e,
+                    })
+                })?;
 
             let mut alice_secret = Buf::new();
             alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
-                provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
-                    group,
-                    source: e,
-                })
-            })?;
-
-            let mut bob_secret = Buf::new();
-            bob.complete(&alice_pub, &mut bob_secret).map_err(|e| {
                 provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
                     group,
                     source: e,
@@ -736,7 +738,7 @@ mod tests_rust_crypto {
     fn test_default_provider_has_kx_groups() {
         let provider = rust_crypto::default_provider();
         let count = provider.supported_kx_groups().count();
-        assert_eq!(count, 3); // X25519, P-256, and P-384
+        assert_eq!(count, if cfg!(feature = "pqc") { 4 } else { 3 });
     }
 
     #[test]

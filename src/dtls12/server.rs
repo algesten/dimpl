@@ -1257,7 +1257,10 @@ fn negotiate_named_group(
     config: &Config,
     client_groups: Option<&NamedGroupVec>,
 ) -> Result<NamedGroup, Error> {
-    let server_groups = config.kx_groups().map(|g| g.name());
+    let server_groups = config
+        .kx_groups()
+        .filter(|g| g.supports_dtls12())
+        .map(|g| g.name());
     select_named_group(client_groups, server_groups).ok_or_else(|| {
         if client_groups.is_some() {
             Error::SecurityError(crate::SecurityError::NoCommonKeyExchangeGroup)
@@ -1533,6 +1536,34 @@ mod tests {
         let selected = select_named_group(Some(&client), provider.into_iter());
 
         assert_eq!(selected, Some(NamedGroup::X25519));
+    }
+
+    #[test]
+    #[cfg(feature = "rust-crypto")]
+    fn rust_crypto_negotiation_respects_feature_preference() {
+        let config = crate::Config::builder()
+            .with_crypto_provider(crate::crypto::rust_crypto::default_provider())
+            .build()
+            .expect("RustCrypto config");
+        let client_groups = named_group_vec(&[
+            NamedGroup::X25519MLKEM768,
+            NamedGroup::X25519,
+            NamedGroup::Secp256r1,
+            NamedGroup::Secp384r1,
+        ]);
+        let expected = if cfg!(feature = "pqc") {
+            NamedGroup::Secp384r1
+        } else {
+            NamedGroup::X25519
+        };
+        assert_eq!(
+            negotiate_named_group(&config, Some(&client_groups)).expect("negotiate client groups"),
+            expected
+        );
+        assert_eq!(
+            negotiate_named_group(&config, None).expect("negotiate default group"),
+            expected
+        );
     }
 
     #[test]

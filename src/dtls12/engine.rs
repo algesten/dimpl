@@ -176,18 +176,29 @@ impl Engine {
     }
 
     /// Restore an already emitted hybrid ClientHello and its outstanding timers.
-    pub fn inject_hybrid_client_hello(&mut self, fragment: &[u8], timers: HandshakeTimers) {
+    pub fn inject_hybrid_client_hello(
+        &mut self,
+        fragment: &[u8],
+        record_count: u64,
+        timers: HandshakeTimers,
+    ) {
         self.timers = timers;
         self.transcript.extend_from_slice(fragment);
-        let mut saved_fragment = self.pop_buffer();
-        saved_fragment.extend_from_slice(fragment);
-        self.flight_saved_records.push(Entry {
-            content_type: ContentType::Handshake,
-            epoch: 0,
-            fragment: saved_fragment,
-        });
+        let fragment_size = self.config.mtu() - 25;
+        for (index, body) in fragment[12..].chunks(fragment_size).enumerate() {
+            let mut saved_fragment = self.pop_buffer();
+            saved_fragment.extend_from_slice(&fragment[..6]);
+            saved_fragment.extend_from_slice(&((index * fragment_size) as u32).to_be_bytes()[1..]);
+            saved_fragment.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+            saved_fragment.extend_from_slice(body);
+            self.flight_saved_records.push(Entry {
+                content_type: ContentType::Handshake,
+                epoch: 0,
+                fragment: saved_fragment,
+            });
+        }
         self.next_handshake_seq_no = 1;
-        self.sequence_epoch_0.sequence_number += 1;
+        self.sequence_epoch_0.sequence_number += record_count;
     }
 
     pub fn config(&self) -> &Config {

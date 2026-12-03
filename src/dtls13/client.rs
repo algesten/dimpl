@@ -28,7 +28,8 @@ use subtle::ConstantTimeEq;
 use crate::auto::HybridClientHello;
 use crate::buffer::Buf;
 use crate::buffer::ToBuf;
-use crate::crypto::{ActiveKeyExchange, SrtpProfile};
+use crate::crypto::SrtpProfile;
+use crate::dtls13::ClientKeyShares;
 use crate::dtls13::Server;
 use crate::dtls13::engine::Engine;
 use crate::dtls13::message::Asn1Cert;
@@ -43,7 +44,6 @@ use crate::dtls13::message::Dtls13CipherSuite;
 use crate::dtls13::message::Extension;
 use crate::dtls13::message::ExtensionType;
 use crate::dtls13::message::KeyShareClientHello;
-use crate::dtls13::message::KeyShareEntry;
 use crate::dtls13::message::KeyUpdateRequest;
 use crate::dtls13::message::MessageType;
 use crate::dtls13::message::NamedGroup;
@@ -108,8 +108,8 @@ pub struct Client {
     /// Whether we need to respond with our own KeyUpdate
     pending_key_update_response: bool,
 
-    /// Active key exchange state (ECDHE)
-    active_key_exchange: Option<Box<dyn ActiveKeyExchange>>,
+    /// Active key exchanges for the offered shares.
+    active_key_exchange: Option<ClientKeyShares>,
 
     /// Whether we received a HelloRetryRequest
     hello_retry: bool,
@@ -188,6 +188,7 @@ impl Client {
         engine.inject_hybrid_client_hello(
             &hybrid.transcript_bytes,
             &hybrid.handshake_fragment,
+            hybrid.record_count,
             timers,
         );
         let extension_data = engine.pop_buffer();
@@ -427,48 +428,23 @@ impl State {
         let flight_no = if client.hello_retry { 3 } else { 1 };
         client.engine.flight_begin(flight_no);
 
-        // Generate key exchange for the first supported group (or HRR-selected group)
-        let group = if let Some(hrr_group) = client.hrr_selected_group {
-            hrr_group
-        } else {
-            // Use the first supported group from config (filtered)
+        let key_exchanges = if client.hello_retry && client.hrr_selected_group.is_none() {
             client
-                .engine
-                .config()
-                .kx_groups()
-                .next()
-                .map(|g| g.name())
-                .ok_or(Error::CryptoError(
-                    crate::CryptoError::NoSupportedKeyExchangeGroups,
+                .active_key_exchange
+                .take()
+                .ok_or(Error::InvalidState(
+                    crate::InvalidStateError::NoActiveKeyExchange,
                 ))?
-        };
-
-        let kx_group = client
-            .engine
-            .find_kx_group(group)
-            .ok_or(Error::CryptoError(
-                crate::CryptoError::KeyExchangeGroupNotFound(group),
-            ))?;
-
-        let key_exchange = if let Some(key_exchange) = client.active_key_exchange.take() {
-            key_exchange
         } else {
             let kx_buf = client.engine.pop_buffer();
-            kx_group
-                .start_exchange(kx_buf)
+            ClientKeyShares::new(client.engine.config(), client.hrr_selected_group, kx_buf)
                 .map_err(Error::CryptoError)?
         };
 
         // Build the key_share extension data into extension_data buffer
         client.extension_data.clear();
-
-        // Serialize extensions into extension_data
-        let pub_key = key_exchange.pub_key();
-        let pub_key_start = client.extension_data.len();
-        client.extension_data.extend_from_slice(pub_key);
-        let pub_key_end = client.extension_data.len();
-
-        client.active_key_exchange = Some(key_exchange);
+        let key_share = key_exchanges.write_public_keys(&mut client.extension_data);
+        client.active_key_exchange = Some(key_exchanges);
 
         // Store cookie data in extension_data if we have one from HRR
         let cookie_range = if let Some(ref cookie) = client.saved_cookie {
@@ -488,10 +464,7 @@ impl State {
                         hybrid.set_retry_cookie(cookie);
                     }
                     if client.hrr_selected_group.is_some() {
-                        hybrid.set_key_share(
-                            group,
-                            &client.extension_data[pub_key_start..pub_key_end],
-                        );
+                        hybrid.set_key_share(&key_share, &client.extension_data);
                     }
                     hybrid.serialize(body);
                     return Ok(());
@@ -500,8 +473,7 @@ impl State {
                     body,
                     engine,
                     random,
-                    group,
-                    pub_key_start..pub_key_end,
+                    key_share,
                     cookie_range.clone(),
                     &client.extension_data,
                 )
@@ -647,7 +619,7 @@ impl State {
         ))?;
         let server_group = key_share.entry.group;
 
-        // Complete ECDHE key exchange
+        // Complete the exchange selected by the server.
         let key_exchange = client
             .active_key_exchange
             .take()
@@ -655,21 +627,9 @@ impl State {
                 crate::InvalidStateError::NoActiveKeyExchange,
             ))?;
 
-        if key_exchange.group() != server_group {
-            return Err(
-                Error::SecurityError(crate::SecurityError::ServerKeyShareGroupMismatch {
-                    expected: key_exchange.group(),
-                    actual: server_group,
-                })
-                .into(),
-            );
-        }
-
         let peer_pub_key = key_share.entry.key_exchange(&client.defragment_buffer);
         let mut shared_secret = client.engine.pop_buffer();
-        key_exchange
-            .complete(peer_pub_key, &mut shared_secret)
-            .map_err(Error::CryptoError)?;
+        key_exchange.complete(server_group, peer_pub_key, &mut shared_secret)?;
 
         // Derive handshake secrets
         let (c_hs_traffic, s_hs_traffic, handshake_secret) =
@@ -1197,8 +1157,7 @@ fn handshake_create_client_hello(
     body: &mut Buf,
     engine: &mut Engine,
     random: Random,
-    kx_group: NamedGroup,
-    pub_key_range: std::ops::Range<usize>,
+    key_share: KeyShareClientHello,
     cookie_range: Option<std::ops::Range<usize>>,
     extension_data: &Buf,
 ) -> Result<(), Error> {
@@ -1241,7 +1200,7 @@ fn handshake_create_client_hello(
 
     // 2. supported_groups extension
     let sg_start = ext_buf.len();
-    let groups: ArrayVec<NamedGroup, 4> = engine.config().kx_groups().map(|g| g.name()).collect();
+    let groups = engine.config().kx_groups().map(|g| g.name()).collect();
     let sg = SupportedGroupsExtension { groups };
     sg.serialize(&mut ext_buf);
     let sg_end = ext_buf.len();
@@ -1252,13 +1211,7 @@ fn handshake_create_client_hello(
 
     // 3. key_share extension
     let ks_start = ext_buf.len();
-    let mut entries = ArrayVec::new();
-    entries.push(KeyShareEntry {
-        group: kx_group,
-        key_exchange_range: pub_key_range,
-    });
-    let ks = KeyShareClientHello { entries };
-    ks.serialize(extension_data, &mut ext_buf);
+    key_share.serialize(extension_data, &mut ext_buf);
     let ks_end = ext_buf.len();
     extensions.push(Extension {
         extension_type: ExtensionType::KeyShare,
@@ -1527,27 +1480,8 @@ mod tests {
 
     use super::*;
     use crate::Config;
+    use crate::SecurityError;
     use crate::certificate::generate_self_signed_certificate;
-    use crate::{CryptoError, SecurityError};
-
-    #[derive(Debug)]
-    struct TestKeyExchange {
-        group: NamedGroup,
-    }
-
-    impl ActiveKeyExchange for TestKeyExchange {
-        fn pub_key(&self) -> &[u8] {
-            &[]
-        }
-
-        fn complete(self: Box<Self>, _peer_pub: &[u8], _out: &mut Buf) -> Result<(), CryptoError> {
-            unreachable!("mismatched server key share should fail before completing ECDHE")
-        }
-
-        fn group(&self) -> NamedGroup {
-            self.group
-        }
-    }
 
     fn client() -> Client {
         let cert = generate_self_signed_certificate().expect("generate cert");
@@ -1840,9 +1774,10 @@ mod tests {
     #[test]
     fn server_key_share_group_mismatch_reports_expected_and_actual_groups() {
         let mut client = client();
-        client.active_key_exchange = Some(Box::new(TestKeyExchange {
-            group: NamedGroup::X25519,
-        }));
+        client.active_key_exchange = Some(
+            ClientKeyShares::new(client.engine.config(), Some(NamedGroup::X25519), Buf::new())
+                .expect("start X25519 exchange"),
+        );
 
         client
             .engine

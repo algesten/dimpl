@@ -205,7 +205,7 @@ impl CryptoContext {
         let kx_group = self
             .provider()
             .supported_kx_groups()
-            .find(|g| g.name() == named_group)
+            .find(|g| g.supports_dtls12() && g.name() == named_group)
             .ok_or(CryptoError::UnsupportedEcdheNamedGroup(named_group))?;
 
         self.key_exchange = Some(kx_group.start_exchange(kx_buf)?);
@@ -224,7 +224,7 @@ impl CryptoContext {
         let kx_group = self
             .provider()
             .supported_kx_groups()
-            .find(|g| g.name() == group)
+            .find(|g| g.supports_dtls12() && g.name() == group)
             .ok_or(CryptoError::UnsupportedEcdheNamedGroup(group))?;
 
         // Create a new ECDH key exchange

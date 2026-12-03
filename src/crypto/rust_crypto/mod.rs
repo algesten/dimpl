@@ -5,12 +5,12 @@
 //!
 //! # Feature Flag
 //!
-//! This module is only available when the `rust-crypto` feature is enabled. The `rust-crypto`
-//! feature is included in the default features, so it's enabled by default. To use
-//! dimpl without this module, disable default features:
+//! This module is available with the `rust-crypto` feature, which is not enabled
+//! by default. The independent `pqc` feature does not select a provider. To use
+//! RustCrypto with post-quantum key exchange instead of the default AWS-LC provider:
 //!
 //! ```toml
-//! dimpl = { version = "...", default-features = false }
+//! dimpl = { version = "...", default-features = false, features = ["rust-crypto", "pqc"] }
 //! ```
 //!
 //! # Usage
@@ -45,6 +45,8 @@ pub(crate) mod hmac;
 mod kx_group;
 mod random;
 mod sign;
+#[cfg(feature = "pqc")]
+mod x25519_mlkem768;
 
 use super::CryptoProvider;
 
@@ -64,6 +66,20 @@ use super::CryptoProvider;
 /// - `x25519` (X25519 / Curve25519)
 /// - `secp256r1` (P-256, NIST Curve)
 /// - `secp384r1` (P-384, NIST Curve)
+///
+/// Enabling the opt-in `pqc` feature changes the DTLS 1.3 preference order to
+/// X25519MLKEM768, P-384, X25519, P-256. DTLS 1.2 skips the hybrid group and
+/// prefers P-384, X25519, P-256. Without `pqc`, ML-KEM is not compiled.
+/// Initial DTLS 1.3 ClientHellos offer hybrid and P-384 shares when both are allowed,
+/// avoiding a retry when a classical peer selects P-384.
+/// If `aws-lc-rs` is also enabled, select this provider explicitly with
+/// [`ConfigBuilder::with_crypto_provider`](crate::ConfigBuilder::with_crypto_provider);
+/// the feature does not change default provider selection.
+/// Certificate authentication still uses ECDSA, not post-quantum signatures.
+/// Use [`ConfigBuilder::kx_groups`](crate::ConfigBuilder::kx_groups) with only
+/// classical groups to disable hybrid key exchange when `pqc` is enabled.
+///
+/// The upstream `ml-kem` implementation has not been independently audited.
 ///
 /// # Supported Signature Algorithms
 ///
