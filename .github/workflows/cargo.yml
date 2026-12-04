@@ -19,7 +19,7 @@ jobs:
         os: [ubuntu-latest]
         rust: [stable, beta, 1.89.0]
         # rcgen includes aws-lc-rs and enables certificate-dependent tests.
-        feature: ["rcgen", "rust-crypto", "rcgen,pqc", "rust-crypto,pqc"]
+        feature: ["rcgen", "rust-crypto"]
         include:
           # Building without a crypto provider only needs one check.
           - os: ubuntu-latest
@@ -27,10 +27,7 @@ jobs:
             feature: ""
           - os: ubuntu-latest
             rust: stable
-            feature: "pqc"
-          - os: ubuntu-latest
-            rust: stable
-            feature: "rust-crypto,pqc,rcgen"
+            feature: "rust-crypto,rcgen"
           # Cover other platforms once using the default feature set.
           - os: macos-latest
             rust: stable
@@ -59,7 +56,7 @@ jobs:
       - name: Build
         run: cargo +${{steps.toolchain.outputs.name}} build --no-default-features --features "${{ matrix.feature }}"
       - name: Test
-        if: matrix.feature != '' && matrix.feature != 'pqc'
+        if: matrix.feature != ''
         run: cargo +${{steps.toolchain.outputs.name}} test  --no-default-features --features "${{ matrix.feature }}"
 
   snowflake:

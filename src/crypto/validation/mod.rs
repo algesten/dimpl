@@ -32,8 +32,7 @@ impl CryptoProvider {
 
     /// Returns an iterator over validated key exchange groups supported by dimpl.
     ///
-    /// Only groups implemented by this provider are returned. The `pqc` feature
-    /// alone does not imply that the provider supports post-quantum key exchange.
+    /// Only groups implemented by this provider are returned.
     ///
     /// Only key exchange groups documented in lib.rs are returned:
     /// - X25519
@@ -45,9 +44,11 @@ impl CryptoProvider {
             let group = kx.name();
             matches!(
                 group,
-                NamedGroup::X25519 | NamedGroup::Secp256r1 | NamedGroup::Secp384r1
-            ) || (cfg!(all(feature = "pqc", feature = "rust-crypto"))
-                && group == NamedGroup::X25519MLKEM768)
+                NamedGroup::X25519
+                    | NamedGroup::Secp256r1
+                    | NamedGroup::Secp384r1
+                    | NamedGroup::X25519MLKEM768
+            )
         })
     }
 
@@ -719,7 +720,7 @@ mod tests_aws_lc_rs {
     fn test_default_provider_has_kx_groups() {
         let provider = aws_lc_rs::default_provider();
         let count = provider.supported_kx_groups().count();
-        assert_eq!(count, 3); // X25519, P-256, and P-384
+        assert_eq!(count, 4); // X25519, P-256, P-384, and X25519MLKEM768
     }
 
     #[test]
@@ -769,14 +770,7 @@ mod tests_rust_crypto {
     fn test_default_provider_has_kx_groups() {
         let provider = rust_crypto::default_provider();
         let count = provider.supported_kx_groups().count();
-        assert_eq!(
-            count,
-            if cfg!(all(feature = "pqc", feature = "rust-crypto")) {
-                4
-            } else {
-                3
-            }
-        );
+        assert_eq!(count, 4);
     }
 
     #[test]

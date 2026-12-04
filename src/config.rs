@@ -1001,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+    #[cfg(feature = "rust-crypto")]
     fn hybrid_group_requires_dtls13() {
         let provider = rust_crypto::default_provider();
         let result = Config::builder()
@@ -1020,38 +1020,6 @@ mod tests {
             .kx_groups(&[NamedGroup::X25519MLKEM768])
             .build()
             .expect("hybrid-only DTLS 1.3 config");
-    }
-
-    #[test]
-    #[cfg(all(feature = "aws-lc-rs", feature = "pqc"))]
-    fn pqc_feature_does_not_enable_unsupported_provider_groups() {
-        let result = Config::builder()
-            .with_crypto_provider(aws_lc_rs::default_provider())
-            .dtls12_cipher_suites(&[])
-            .kx_groups(&[NamedGroup::X25519MLKEM768])
-            .build();
-        assert!(matches!(
-            result,
-            Err(Error::ConfigError(
-                ConfigError::NoDtls13KeyExchangeGroupsAfterFiltering
-            ))
-        ));
-    }
-
-    #[test]
-    #[cfg(all(feature = "rust-crypto", not(feature = "pqc")))]
-    fn hybrid_group_unavailable_without_pqc() {
-        let result = Config::builder()
-            .with_crypto_provider(rust_crypto::default_provider())
-            .dtls12_cipher_suites(&[])
-            .kx_groups(&[NamedGroup::X25519MLKEM768])
-            .build();
-        assert!(matches!(
-            result,
-            Err(Error::ConfigError(
-                ConfigError::NoDtls13KeyExchangeGroupsAfterFiltering
-            ))
-        ));
     }
 
     #[test]

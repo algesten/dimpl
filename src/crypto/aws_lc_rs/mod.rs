@@ -63,6 +63,7 @@ pub(crate) mod hmac;
 mod kx_group;
 mod random;
 mod sign;
+mod x25519_mlkem768;
 
 use super::CryptoProvider;
 
@@ -80,6 +81,7 @@ use super::CryptoProvider;
 /// # Supported Key Exchange Groups
 ///
 /// - `x25519` (X25519 / Curve25519)
+/// - `X25519MLKEM768` (DTLS 1.3 only)
 /// - `secp256r1` (P-256, NIST Curve)
 /// - `secp384r1` (P-384, NIST Curve)
 ///

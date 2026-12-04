@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dimpl::NamedGroup;
 use dimpl::certificate::generate_self_signed_certificate;
 use dimpl::{Config, Dtls, DtlsCertificate, Error, Output, ProtocolVersion, TimeoutError};
 
@@ -913,6 +914,7 @@ fn delayed_auto_client_without_cookie_keeps_deadline_while_waiting_for_server_fl
                 .dangerously_set_rng_seed(42)
                 .use_server_cookie(false)
                 .mtu(128)
+                .kx_groups(&[NamedGroup::X25519])
                 .max_queue_tx(30)
                 .build()
                 .expect("fragmented server flight"),
@@ -974,6 +976,7 @@ fn auto_handoff_preserves_outstanding_flight_retries() {
                 Config::builder()
                     .use_server_cookie(false)
                     .mtu(128)
+                    .kx_groups(&[NamedGroup::X25519])
                     .max_queue_tx(30)
                     .build()
                     .expect("fragmented server config"),

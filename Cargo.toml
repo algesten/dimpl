@@ -23,13 +23,10 @@ aws-lc-rs = ["dep:aws-lc-rs", "dep:ccm", "dep:aes", "_crypto-common"]
 rust-crypto = [
             "dep:aes-gcm", "dep:chacha20poly1305", "dep:chacha20", "dep:p256",
             "dep:p384", "dep:x25519-dalek", "dep:sha2", "dep:hmac", "dep:hkdf",
-            "dep:ecdsa",
+            "dep:ecdsa", "dep:ml-kem",
             "dep:ccm", "dep:aes",
             "_crypto-common"
 ]
-
-# Opt-in post-quantum hybrid key exchange for the RustCrypto provider
-pqc = ["dep:ml-kem"]
 
 # Internal for all cryptos
 _crypto-common = ["dep:der", "dep:pkcs8", "dep:sec1", "dep:signature", "dep:spki", "dep:x509-cert"]

@@ -553,18 +553,28 @@ impl State {
             .kx_groups()
             .map(|g| g.name())
             .collect();
-        let has_matching_key_share = key_shares
-            .iter()
-            .any(|entry| our_groups.contains(&entry.group));
-
-        // Determine which group to request if key_share is missing
-        let hrr_group = if !has_matching_key_share {
+        // A shared hybrid group takes priority even when the initial ClientHello
+        // only carries a classical share. Ask for the hybrid share in the same HRR
+        // as the cookie, if one is needed.
+        let hybrid = NamedGroup::X25519MLKEM768;
+        let prefer_hybrid = our_groups.contains(&hybrid) && client_groups.contains(&hybrid);
+        // Select key exchange: find first client key_share with a group we support
+        let matching_entry = key_shares.iter().find(|entry| {
+            if prefer_hybrid {
+                entry.group == hybrid
+            } else {
+                our_groups.contains(&entry.group)
+            }
+        });
+        let hrr_group = if matching_entry.is_some() {
+            None
+        } else if prefer_hybrid {
+            Some(hybrid)
+        } else {
             our_groups
                 .iter()
-                .find(|g| client_groups.contains(g))
+                .find(|group| client_groups.contains(group))
                 .copied()
-        } else {
-            None
         };
 
         if need_cookie {
@@ -639,21 +649,10 @@ impl State {
             }
         }
 
-        // Select key exchange: find first client key_share with a group we support
-        let matching_entry = key_shares
-            .iter()
-            .find(|entry| our_groups.contains(&entry.group));
-
         let (selected_group, peer_key_range) = if let Some(entry) = matching_entry {
             (entry.group, entry.key_exchange_range.clone())
         } else {
-            // No matching key_share, but check supported_groups for a common group
-            let common_group = our_groups
-                .iter()
-                .find(|g| client_groups.contains(g))
-                .copied();
-
-            return if let Some(group) = common_group {
+            return if let Some(group) = hrr_group {
                 // Need HRR for key exchange
                 if server.hello_retry {
                     return Err(Error::SecurityError(
@@ -815,7 +814,6 @@ impl State {
         let client_session_id = SessionId::empty();
 
         server.engine.flight_begin(2);
-        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if selected_group == NamedGroup::X25519MLKEM768 {
             server.engine.expand_hybrid_flight();
         }

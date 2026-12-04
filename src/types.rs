@@ -158,8 +158,7 @@ impl NamedGroup {
     /// Returns true if this is not a known TLS named group wire value.
     pub const fn is_unknown(&self) -> bool {
         let recognized_classical = matches!(*self, Self(1..=25 | 29..=30));
-        let recognized_hybrid =
-            cfg!(all(feature = "pqc", feature = "rust-crypto")) && self.0 == Self::X25519MLKEM768.0;
+        let recognized_hybrid = self.0 == Self::X25519MLKEM768.0;
         !(recognized_classical || recognized_hybrid)
     }
 
@@ -217,16 +216,12 @@ impl NamedGroup {
         ]
     }
 
-    pub(crate) const DTLS13_GROUP_COUNT: usize =
-        Self::supported().len() + cfg!(all(feature = "pqc", feature = "rust-crypto")) as usize;
+    pub(crate) const DTLS13_GROUP_COUNT: usize = Self::supported().len() + 1;
 
     pub(crate) fn is_dtls13_group(&self) -> bool {
-        self.is_supported()
-            || (cfg!(all(feature = "pqc", feature = "rust-crypto"))
-                && *self == Self::X25519MLKEM768)
+        self.is_supported() || (*self == Self::X25519MLKEM768)
     }
 
-    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     pub(crate) fn fits_dtls13_list(
         self,
         len: usize,
@@ -272,7 +267,6 @@ impl fmt::Debug for NamedGroup {
             NamedGroup::Secp521r1 => f.write_str("Secp521r1"),
             NamedGroup::X25519 => f.write_str("X25519"),
             NamedGroup::X448 => f.write_str("X448"),
-            #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
             NamedGroup::X25519MLKEM768 => f.write_str("X25519MLKEM768"),
             _ => f.debug_tuple("Unknown").field(&self.0).finish(),
         }
@@ -965,7 +959,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(all(feature = "pqc", feature = "rust-crypto")))]
     fn named_group_lists_keep_classical_shape_and_order() {
         assert_eq!(NamedGroup::all().len(), 27);
         assert_eq!(

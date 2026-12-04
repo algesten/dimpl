@@ -1539,7 +1539,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+    #[cfg(feature = "rust-crypto")]
     fn rust_crypto_keeps_dtls12_group_preference_with_pqc() {
         use crate::crypto::rust_crypto;
 

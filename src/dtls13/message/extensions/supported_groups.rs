@@ -32,7 +32,6 @@ impl SupportedGroupsExtension {
             current_input = rest;
             // Only add supported groups
             if group.is_dtls13_group() {
-                #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
                 {
                     let fits = group.fits_dtls13_list(groups.len(), groups.iter().copied());
                     if !fits && group == NamedGroup::X25519MLKEM768 {

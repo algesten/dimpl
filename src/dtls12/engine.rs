@@ -4,8 +4,6 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use super::queue::{QueueRx, QueueTx};
-#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
-use crate::auto::client_hello_fragments;
 use crate::buffer::{Buf, BufferPool, TmpBuf};
 use crate::crypto::{Aad, Iv, Nonce};
 use crate::dtls12::context::{AuthMode, CryptoContext};
@@ -178,30 +176,9 @@ impl Engine {
     }
 
     /// Restore an already emitted hybrid ClientHello and its outstanding timers.
-    pub fn inject_hybrid_client_hello(
-        &mut self,
-        fragment: &[u8],
-        record_count: u64,
-        timers: HandshakeTimers,
-    ) {
+    pub fn inject_hybrid_client_hello(&mut self, fragment: &[u8], timers: HandshakeTimers) {
         self.timers = timers;
         self.transcript.extend_from_slice(fragment);
-        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
-        if record_count > 1 {
-            for (handshake, body) in client_hello_fragments(fragment, self.config.mtu()) {
-                let mut saved_fragment = self.pop_buffer();
-                handshake.serialize(body, &mut saved_fragment);
-                self.flight_saved_records.push(Entry {
-                    content_type: ContentType::Handshake,
-                    epoch: 0,
-                    fragment: saved_fragment,
-                });
-            }
-            self.next_handshake_seq_no = 1;
-            self.sequence_epoch_0.sequence_number += record_count;
-            return;
-        }
-
         let mut saved_fragment = self.pop_buffer();
         saved_fragment.extend_from_slice(fragment);
         self.flight_saved_records.push(Entry {
@@ -210,7 +187,7 @@ impl Engine {
             fragment: saved_fragment,
         });
         self.next_handshake_seq_no = 1;
-        self.sequence_epoch_0.sequence_number += record_count;
+        self.sequence_epoch_0.sequence_number += 1;
     }
 
     pub fn config(&self) -> &Config {

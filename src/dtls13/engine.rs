@@ -1,5 +1,4 @@
 use std::mem;
-#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 use std::ops::{Deref, DerefMut, RangeFull};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -8,8 +7,6 @@ use std::time::{Duration, Instant};
 use arrayvec::ArrayVec;
 
 use super::queue::{QueueRx, QueueTx};
-#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
-use crate::auto::client_hello_fragments;
 use crate::buffer::{Buf, BufferPool, TmpBuf};
 use crate::crypto::Aad;
 use crate::crypto::Cipher;
@@ -196,10 +193,6 @@ struct Entry {
     acked: bool,
 }
 
-#[cfg(not(all(feature = "pqc", feature = "rust-crypto")))]
-type SavedFlight = ArrayVec<Entry, 12>;
-
-#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 // Keep the classical flight on the existing inline path.
 #[allow(clippy::large_enum_variant)]
 enum SavedFlight {
@@ -207,7 +200,6 @@ enum SavedFlight {
     Expanded(Vec<Entry>),
 }
 
-#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 impl SavedFlight {
     fn push(&mut self, entry: Entry) {
         match self {
@@ -247,14 +239,12 @@ impl SavedFlight {
     }
 }
 
-#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 impl Default for SavedFlight {
     fn default() -> Self {
         Self::Inline(ArrayVec::new())
     }
 }
 
-#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 impl Deref for SavedFlight {
     type Target = [Entry];
 
@@ -266,7 +256,6 @@ impl Deref for SavedFlight {
     }
 }
 
-#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 impl DerefMut for SavedFlight {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
@@ -371,53 +360,28 @@ impl Engine {
         &mut self,
         transcript_bytes: &[u8],
         fragment: &[u8],
-        record_count: u64,
         timers: HandshakeTimers,
     ) {
         self.timers = timers;
         self.transcript.extend_from_slice(transcript_bytes);
-        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
-        if record_count > 1 {
-            self.expand_hybrid_flight();
-            let fragments = client_hello_fragments(fragment, self.config.mtu());
-            for (index, (handshake, body)) in fragments.enumerate() {
-                let mut saved_fragment = self.pop_buffer();
-                handshake.serialize(body, &mut saved_fragment);
-                self.flight_saved_records.push(Entry {
-                    content_type: ContentType::Handshake,
-                    epoch: 0,
-                    send_seq: index as u64,
-                    fragment_len: saved_fragment.len(),
-                    fragment: saved_fragment,
-                    acked: false,
-                });
-            }
-            self.next_handshake_seq_no = 1;
-            self.sequence_epoch_0.sequence_number += record_count;
-            return;
-        }
-
         let mut saved_fragment = self.pop_buffer();
         saved_fragment.extend_from_slice(fragment);
         self.flight_saved_records.push(Entry {
             content_type: ContentType::Handshake,
             epoch: 0,
             send_seq: 0,
-            fragment_len: saved_fragment.len(),
+            fragment_len: fragment.len(),
             fragment: saved_fragment,
             acked: false,
         });
         self.next_handshake_seq_no = 1;
-        // Advance past all record sequences used by the hybrid CH.
+        // Advance past the record sequence used by the hybrid CH.
         // Defense-in-depth: guard against epoch-0 sequence overflow.
-        self.sequence_epoch_0.sequence_number = self
-            .sequence_epoch_0
-            .sequence_number
-            .saturating_add(record_count)
-            .min(MAX_SEQUENCE_NUMBER);
+        if self.sequence_epoch_0.sequence_number < MAX_SEQUENCE_NUMBER {
+            self.sequence_epoch_0.sequence_number += 1;
+        }
     }
 
-    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     pub fn expand_hybrid_flight(&mut self) {
         self.flight_saved_records.expand();
     }
@@ -813,7 +777,6 @@ impl Engine {
         debug!("Begin flight {}", flight_no);
         self.timers.begin_flight(&mut self.rng);
         self.flight_clear_resends();
-        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         self.flight_saved_records.restore_inline();
     }
 

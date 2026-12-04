@@ -188,7 +188,6 @@ impl Client {
         engine.inject_hybrid_client_hello(
             &hybrid.transcript_bytes,
             &hybrid.handshake_fragment,
-            hybrid.record_count(),
             timers,
         );
         let extension_data = engine.pop_buffer();
@@ -436,16 +435,9 @@ impl State {
             let group = ClientKeyShares::find_group(client.engine.config(), selected_group)
                 .map_err(Error::CryptoError)?;
             let kx_buf = client.engine.pop_buffer();
-            ClientKeyShares::start(
-                client.engine.config(),
-                group,
-                selected_group.is_none(),
-                kx_buf,
-            )
-            .map_err(Error::CryptoError)?
+            ClientKeyShares::start(group, kx_buf).map_err(Error::CryptoError)?
         };
 
-        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if key_exchanges.offers_hybrid() {
             client.engine.expand_hybrid_flight();
         }

@@ -75,7 +75,6 @@ impl KeyShareClientHello {
                 entries_base_offset + (rest.as_ptr() as usize - entries_data.as_ptr() as usize);
             let (r, entry) = KeyShareEntry::parse(rest, entry_offset)?;
             if entry.group.is_dtls13_group() {
-                #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
                 {
                     let offered = entries.iter().map(|share: &KeyShareEntry| share.group);
                     let fits = entry.group.fits_dtls13_list(entries.len(), offered);
@@ -210,8 +209,7 @@ mod tests {
     fn distinct_supported_key_shares_are_accepted() {
         let mut message = Vec::new();
         message.extend_from_slice(&(NamedGroup::DTLS13_GROUP_COUNT as u16 * 5).to_be_bytes());
-        let hybrid = cfg!(all(feature = "pqc", feature = "rust-crypto"))
-            .then_some(NamedGroup::X25519MLKEM768);
+        let hybrid = [NamedGroup::X25519MLKEM768];
         for group in NamedGroup::supported().iter().copied().chain(hybrid) {
             message.extend_from_slice(&group.as_u16().to_be_bytes());
             message.extend_from_slice(&1u16.to_be_bytes());

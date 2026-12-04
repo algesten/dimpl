@@ -45,7 +45,6 @@ pub(crate) mod hmac;
 mod kx_group;
 mod random;
 mod sign;
-#[cfg(feature = "pqc")]
 mod x25519_mlkem768;
 
 use super::CryptoProvider;
@@ -67,7 +66,7 @@ use super::CryptoProvider;
 /// - `secp256r1` (P-256, NIST Curve)
 /// - `secp384r1` (P-384, NIST Curve)
 ///
-/// Enable `pqc` to offer X25519MLKEM768 with a P-384 fallback share in DTLS 1.3.
+/// DTLS 1.3 also supports the hybrid X25519MLKEM768 group.
 /// When both providers are built, select RustCrypto explicitly to use this feature.
 ///
 /// # Supported Signature Algorithms

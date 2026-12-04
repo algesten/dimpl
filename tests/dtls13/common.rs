@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{Config, Dtls, Output, SrtpProfile};
+use dimpl::{Config, Dtls, NamedGroup, Output, SrtpProfile};
 
 /// Collected outputs from polling an endpoint to `Timeout`.
 #[derive(Default, Debug)]
@@ -119,6 +119,11 @@ pub fn dtls13_config_with_mtu(mtu: usize) -> Arc<Config> {
     Arc::new(
         Config::builder()
             .mtu(mtu)
+            .kx_groups(&[
+                NamedGroup::X25519,
+                NamedGroup::Secp256r1,
+                NamedGroup::Secp384r1,
+            ])
             .build()
             .expect("Failed to build DTLS 1.3 config"),
     )
