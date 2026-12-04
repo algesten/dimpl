@@ -734,10 +734,6 @@ impl State {
         let pub_key_start = 0;
         let pub_key_end = server.extension_data.len();
 
-        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
-        if selected_group == NamedGroup::X25519MLKEM768 {
-            server.engine.expand_hybrid_flight();
-        }
         server.shared_secret = Some(shared_secret);
 
         // Select SRTP profile: first from server list that the client supports.
@@ -819,6 +815,10 @@ impl State {
         let client_session_id = SessionId::empty();
 
         server.engine.flight_begin(2);
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+        if selected_group == NamedGroup::X25519MLKEM768 {
+            server.engine.expand_hybrid_flight();
+        }
 
         server
             .engine

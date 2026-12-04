@@ -234,6 +234,12 @@ impl SavedFlight {
         }
     }
 
+    fn restore_inline(&mut self) {
+        if matches!(self, Self::Expanded(_)) {
+            *self = Self::default();
+        }
+    }
+
     fn expand(&mut self) {
         if let Self::Inline(records) = self {
             *self = Self::Expanded(records.drain(..).collect());
@@ -807,6 +813,8 @@ impl Engine {
         debug!("Begin flight {}", flight_no);
         self.timers.begin_flight(&mut self.rng);
         self.flight_clear_resends();
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+        self.flight_saved_records.restore_inline();
     }
 
     pub fn flight_stop_resend_timers(&mut self) {
