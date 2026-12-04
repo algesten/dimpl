@@ -8,6 +8,8 @@ use ml_kem::TryKeyInit;
 use ml_kem::kem::{Decapsulate, Encapsulate};
 use ml_kem::{Ciphertext, DecapsulationKey768, EncapsulationKey768, Kem, KeyExport, MlKem768};
 
+use x25519_dalek::{EphemeralSecret, PublicKey};
+
 use crate::CryptoError;
 use crate::buffer::Buf;
 use crate::crypto::{ActiveKeyExchange, SupportedKxGroup};
@@ -23,7 +25,7 @@ pub struct X25519MlKem768;
 
 struct HybridKeyExchange {
     decapsulation_key: DecapsulationKey768,
-    secret: x25519_dalek::EphemeralSecret,
+    secret: EphemeralSecret,
     public_key: Buf,
 }
 
@@ -38,8 +40,8 @@ impl SupportedKxGroup for X25519MlKem768 {
 
     fn start_exchange(&self, mut buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
         let (decapsulation_key, encapsulation_key) = MlKem768::generate_keypair();
-        let secret = x25519_dalek::EphemeralSecret::random();
-        let public_key = x25519_dalek::PublicKey::from(&secret);
+        let secret = EphemeralSecret::random();
+        let public_key = PublicKey::from(&secret);
         buf.clear();
         buf.extend_from_slice(encapsulation_key.to_bytes().as_slice());
         buf.extend_from_slice(public_key.as_bytes());
@@ -63,8 +65,8 @@ impl SupportedKxGroup for X25519MlKem768 {
 
         let encapsulation_key = EncapsulationKey768::new_from_slice(kem_key)
             .map_err(|_| CryptoError::InvalidPublicKey(self.name()))?;
-        let secret = x25519_dalek::EphemeralSecret::random();
-        let x25519_public = x25519_dalek::PublicKey::from(&secret);
+        let secret = EphemeralSecret::random();
+        let x25519_public = PublicKey::from(&secret);
         let x25519_secret = complete_x25519(secret, x25519_key)?;
         let (ciphertext, kem_secret) = encapsulation_key.encapsulate();
 
@@ -104,13 +106,13 @@ impl ActiveKeyExchange for HybridKeyExchange {
 }
 
 fn complete_x25519(
-    secret: x25519_dalek::EphemeralSecret,
+    secret: EphemeralSecret,
     peer_pub: &[u8],
 ) -> Result<x25519_dalek::SharedSecret, CryptoError> {
     let bytes: [u8; X25519_LEN] = peer_pub
         .try_into()
         .map_err(|_| CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))?;
-    let shared_secret = secret.diffie_hellman(&x25519_dalek::PublicKey::from(bytes));
+    let shared_secret = secret.diffie_hellman(&PublicKey::from(bytes));
     if !shared_secret.was_contributory() {
         return Err(CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768));
     }
@@ -151,9 +153,9 @@ mod tests {
 
         // Independently construct a client to verify the component order on the wire.
         let (dk, ek) = MlKem768::generate_keypair();
-        let secret = x25519_dalek::EphemeralSecret::random();
+        let secret = EphemeralSecret::random();
         let mut share = ek.to_bytes().as_slice().to_vec();
-        share.extend_from_slice(x25519_dalek::PublicKey::from(&secret).as_bytes());
+        share.extend_from_slice(PublicKey::from(&secret).as_bytes());
         let (server_public, server_secret) = server_exchange(&share).expect("server");
         let ct = Ciphertext::<MlKem768>::try_from(&server_public[..1088]).expect("ciphertext");
         let kem_secret = dk.decapsulate(&ct);

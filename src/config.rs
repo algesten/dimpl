@@ -1003,7 +1003,7 @@ mod tests {
     #[test]
     #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     fn hybrid_group_requires_dtls13() {
-        let provider = crate::crypto::rust_crypto::default_provider();
+        let provider = rust_crypto::default_provider();
         let result = Config::builder()
             .with_crypto_provider(provider.clone())
             .kx_groups(&[NamedGroup::X25519MLKEM768])
@@ -1026,7 +1026,7 @@ mod tests {
     #[cfg(all(feature = "aws-lc-rs", feature = "pqc"))]
     fn pqc_feature_does_not_enable_unsupported_provider_groups() {
         let result = Config::builder()
-            .with_crypto_provider(crate::crypto::aws_lc_rs::default_provider())
+            .with_crypto_provider(aws_lc_rs::default_provider())
             .dtls12_cipher_suites(&[])
             .kx_groups(&[NamedGroup::X25519MLKEM768])
             .build();
@@ -1042,7 +1042,7 @@ mod tests {
     #[cfg(all(feature = "rust-crypto", not(feature = "pqc")))]
     fn hybrid_group_unavailable_without_pqc() {
         let result = Config::builder()
-            .with_crypto_provider(crate::crypto::rust_crypto::default_provider())
+            .with_crypto_provider(rust_crypto::default_provider())
             .dtls12_cipher_suites(&[])
             .kx_groups(&[NamedGroup::X25519MLKEM768])
             .build();

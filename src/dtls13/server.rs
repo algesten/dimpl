@@ -64,6 +64,7 @@ use crate::dtls13::message::SupportedVersionsServerHello;
 use crate::dtls13::message::UseSrtpExtension;
 use crate::dtls13::message::parse_cookie_extension;
 use crate::timer::Timeout;
+use crate::types::Dtls13NamedGroupVec;
 use crate::{Config, DtlsCertificate, Error, InternalError, Output};
 
 /// Magic random value indicating HelloRetryRequest (RFC 8446 Section 4.1.3).
@@ -546,7 +547,7 @@ impl State {
 
         // Pre-compute whether we also need a key_share group selection, so
         // we can piggyback it on a cookie HRR (avoiding two sequential HRRs).
-        let our_groups: crate::types::NamedGroupVec = server
+        let our_groups: Dtls13NamedGroupVec = server
             .engine
             .config()
             .kx_groups()
@@ -638,16 +639,9 @@ impl State {
             }
         }
 
-        // The opt-in transition policy ranks available shares by our preferences.
-        let matching_entry = if cfg!(feature = "pqc") {
-            our_groups
-                .iter()
-                .find_map(|preferred| key_shares.iter().find(|entry| entry.group == *preferred))
-        } else {
-            key_shares
-                .iter()
-                .find(|entry| our_groups.contains(&entry.group))
-        };
+        let matching_entry = key_shares
+            .iter()
+            .find(|entry| our_groups.contains(&entry.group));
 
         let (selected_group, peer_key_range) = if let Some(entry) = matching_entry {
             (entry.group, entry.key_exchange_range.clone())
@@ -703,7 +697,7 @@ impl State {
             };
         };
 
-        // Complete the server's key exchange (ECDHE or KEM encapsulation).
+        // Start ECDHE key exchange
         let kx_group = server
             .engine
             .find_kx_group(selected_group)
@@ -712,13 +706,37 @@ impl State {
             ))?;
 
         let peer_pub_key = &server.defragment_buffer[peer_key_range];
-        let mut shared_secret = server.engine.pop_buffer();
-        kx_group
-            .complete_exchange(peer_pub_key, &mut server.extension_data, &mut shared_secret)
-            .map_err(Error::CryptoError)?;
+        let shared_secret = if selected_group == NamedGroup::X25519MLKEM768 {
+            let mut secret = server.engine.pop_buffer();
+            kx_group
+                .complete_exchange(peer_pub_key, &mut server.extension_data, &mut secret)
+                .map_err(Error::CryptoError)?;
+            secret
+        } else {
+            let kx_buf = server.engine.pop_buffer();
+            let key_exchange = kx_group
+                .start_exchange(kx_buf)
+                .map_err(Error::CryptoError)?;
+
+            // Store server's public key in extension_data
+            server.extension_data.clear();
+            let pub_key = key_exchange.pub_key();
+            server.extension_data.extend_from_slice(pub_key);
+
+            // Complete ECDHE with client's public key
+            let mut secret = server.engine.pop_buffer();
+            key_exchange
+                .complete(peer_pub_key, &mut secret)
+                .map_err(Error::CryptoError)?;
+            secret
+        };
         let pub_key_start = 0;
         let pub_key_end = server.extension_data.len();
 
+        #[cfg(feature = "pqc")]
+        if selected_group == NamedGroup::X25519MLKEM768 {
+            server.engine.expand_hybrid_flight();
+        }
         server.shared_secret = Some(shared_secret);
 
         // Select SRTP profile: first from server list that the client supports.

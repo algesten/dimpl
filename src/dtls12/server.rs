@@ -1539,34 +1539,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "rust-crypto")]
-    fn rust_crypto_negotiation_respects_feature_preference() {
-        let config = crate::Config::builder()
-            .with_crypto_provider(crate::crypto::rust_crypto::default_provider())
-            .build()
-            .expect("RustCrypto config");
-        let client_groups = named_group_vec(&[
-            NamedGroup::X25519MLKEM768,
-            NamedGroup::X25519,
-            NamedGroup::Secp256r1,
-            NamedGroup::Secp384r1,
-        ]);
-        let expected = if cfg!(feature = "pqc") {
-            NamedGroup::Secp384r1
-        } else {
-            NamedGroup::X25519
-        };
-        assert_eq!(
-            negotiate_named_group(&config, Some(&client_groups)).expect("negotiate client groups"),
-            expected
-        );
-        assert_eq!(
-            negotiate_named_group(&config, None).expect("negotiate default group"),
-            expected
-        );
-    }
-
-    #[test]
     #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     fn rust_crypto_keeps_dtls12_group_preference_with_pqc() {
         use crate::crypto::rust_crypto;

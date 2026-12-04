@@ -235,12 +235,12 @@ pub trait SigningKey: CryptoSafe {
 
 /// Active key exchange instance (ephemeral keypair for one handshake).
 pub trait ActiveKeyExchange: CryptoSafe {
-    /// Get the public key share for this exchange.
+    /// Get the public key for this exchange.
     fn pub_key(&self) -> &[u8];
 
-    /// Complete exchange with the server's key share, writing the shared secret.
+    /// Complete exchange with peer's public key, returning shared secret.
     ///
-    /// For KEM-based groups the server share contains a ciphertext, not a public key.
+    /// For KEM-based groups the server provides a ciphertext in its key share.
     fn complete(self: Box<Self>, peer_pub: &[u8], out: &mut Buf) -> Result<(), CryptoError>;
 
     /// Get the named group for this exchange.
@@ -296,26 +296,21 @@ pub trait SupportedKxGroup: CryptoSafe {
         true
     }
 
-    /// Start a client key exchange, generating an ephemeral keypair.
-    ///
-    /// ECDHE groups also use this for either role in DTLS 1.2.
+    /// Start a new key exchange, generating ephemeral keypair.
     /// The provided `buf` will be used to store the public key.
     fn start_exchange(&self, buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError>;
 
-    /// Complete a server exchange with the client's key share.
+    /// Encapsulate to the client's key share for a KEM-based group.
     ///
     /// Replaces `public_key` with the server's key share and `shared_secret` with
-    /// the negotiated secret. The default implements ECDHE; KEM-based groups
-    /// override this to encapsulate to the client's public key.
+    /// the negotiated secret.
     fn complete_exchange(
         &self,
-        peer_pub: &[u8],
-        public_key: &mut Buf,
-        shared_secret: &mut Buf,
+        _peer_pub: &[u8],
+        _public_key: &mut Buf,
+        _shared_secret: &mut Buf,
     ) -> Result<(), CryptoError> {
-        let exchange = self.start_exchange(std::mem::take(public_key))?;
-        public_key.extend_from_slice(exchange.pub_key());
-        exchange.complete(peer_pub, shared_secret)
+        Err(CryptoError::UnsupportedKeyExchangeGroup(self.name()))
     }
 }
 

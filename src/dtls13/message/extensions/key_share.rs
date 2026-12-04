@@ -53,7 +53,7 @@ impl KeyShareEntry {
 /// KeyShare extension in ClientHello (RFC 8446 Section 4.2.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyShareClientHello {
-    pub entries: ArrayVec<KeyShareEntry, { NamedGroup::supported().len() }>,
+    pub entries: ArrayVec<KeyShareEntry, { NamedGroup::DTLS13_GROUP_COUNT }>,
 }
 
 impl KeyShareClientHello {
@@ -74,7 +74,7 @@ impl KeyShareClientHello {
             let entry_offset =
                 entries_base_offset + (rest.as_ptr() as usize - entries_data.as_ptr() as usize);
             let (r, entry) = KeyShareEntry::parse(rest, entry_offset)?;
-            if entry.group.is_supported() {
+            if entry.group.is_dtls13_group() {
                 entries
                     .try_push(entry)
                     .map_err(|_| Err::Failure(Error::new(rest, ErrorKind::LengthValue)))?;
@@ -197,8 +197,9 @@ mod tests {
     #[test]
     fn distinct_supported_key_shares_are_accepted() {
         let mut message = Vec::new();
-        message.extend_from_slice(&(NamedGroup::supported().len() as u16 * 5).to_be_bytes());
-        for group in NamedGroup::supported() {
+        message.extend_from_slice(&(NamedGroup::DTLS13_GROUP_COUNT as u16 * 5).to_be_bytes());
+        let hybrid = cfg!(feature = "pqc").then_some(NamedGroup::X25519MLKEM768);
+        for group in NamedGroup::supported().iter().copied().chain(hybrid) {
             message.extend_from_slice(&group.as_u16().to_be_bytes());
             message.extend_from_slice(&1u16.to_be_bytes());
             message.push(0x42);
@@ -206,7 +207,7 @@ mod tests {
 
         let (rest, parsed) = KeyShareClientHello::parse(&message, 0).unwrap();
         assert!(rest.is_empty());
-        assert_eq!(parsed.entries.len(), NamedGroup::supported().len());
+        assert_eq!(parsed.entries.len(), NamedGroup::DTLS13_GROUP_COUNT);
 
         let mut serialized = Buf::new();
         parsed.serialize(&message, &mut serialized);
@@ -216,7 +217,7 @@ mod tests {
     #[test]
     fn too_many_duplicate_supported_key_shares_are_rejected() {
         let mut message = Vec::new();
-        let count = NamedGroup::supported().len() + 1;
+        let count = NamedGroup::DTLS13_GROUP_COUNT + 1;
         message.extend_from_slice(&(count as u16 * 5).to_be_bytes());
         for _ in 0..count {
             message.extend_from_slice(&NamedGroup::X25519.as_u16().to_be_bytes());

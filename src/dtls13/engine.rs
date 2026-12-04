@@ -1,4 +1,6 @@
 use std::mem;
+#[cfg(feature = "pqc")]
+use std::ops::{Deref, DerefMut, RangeFull};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -6,6 +8,8 @@ use std::time::{Duration, Instant};
 use arrayvec::ArrayVec;
 
 use super::queue::{QueueRx, QueueTx};
+#[cfg(feature = "pqc")]
+use crate::auto::client_hello_fragments;
 use crate::buffer::{Buf, BufferPool, TmpBuf};
 use crate::crypto::Aad;
 use crate::crypto::Cipher;
@@ -131,8 +135,8 @@ pub struct Engine {
     /// appending to the current last buffer in queue_tx.
     datagram_sealed: bool,
 
-    /// Records in the current flight; count depends on MTU and key/certificate sizes.
-    flight_saved_records: Vec<Entry>,
+    /// The records that have been sent in the current flight.
+    flight_saved_records: SavedFlight,
 
     timers: HandshakeTimers,
 
@@ -192,6 +196,80 @@ struct Entry {
     acked: bool,
 }
 
+#[cfg(not(feature = "pqc"))]
+type SavedFlight = ArrayVec<Entry, 12>;
+
+#[cfg(feature = "pqc")]
+// Keep the classical flight on the existing inline path.
+#[allow(clippy::large_enum_variant)]
+enum SavedFlight {
+    Inline(ArrayVec<Entry, 12>),
+    Expanded(Vec<Entry>),
+}
+
+#[cfg(feature = "pqc")]
+impl SavedFlight {
+    fn push(&mut self, entry: Entry) {
+        match self {
+            Self::Inline(records) => records.push(entry),
+            Self::Expanded(records) => records.push(entry),
+        }
+    }
+
+    fn drain(&mut self, range: RangeFull) -> impl Iterator<Item = Entry> + '_ {
+        let (inline, expanded) = match self {
+            Self::Inline(records) => (Some(records.drain(range)), None),
+            Self::Expanded(records) => (None, Some(records.drain(range))),
+        };
+        inline
+            .into_iter()
+            .flatten()
+            .chain(expanded.into_iter().flatten())
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Inline(records) => records.clear(),
+            Self::Expanded(records) => records.clear(),
+        }
+    }
+
+    fn expand(&mut self) {
+        if let Self::Inline(records) = self {
+            *self = Self::Expanded(records.drain(..).collect());
+        }
+    }
+}
+
+#[cfg(feature = "pqc")]
+impl Default for SavedFlight {
+    fn default() -> Self {
+        Self::Inline(ArrayVec::new())
+    }
+}
+
+#[cfg(feature = "pqc")]
+impl Deref for SavedFlight {
+    type Target = [Entry];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Inline(records) => records,
+            Self::Expanded(records) => records,
+        }
+    }
+}
+
+#[cfg(feature = "pqc")]
+impl DerefMut for SavedFlight {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Inline(records) => records,
+            Self::Expanded(records) => records,
+        }
+    }
+}
+
 enum PollOutput<'a> {
     Data(&'a [u8]),
     BufferTooSmall { needed: usize },
@@ -245,7 +323,7 @@ impl Engine {
             received_record_numbers: ArrayVec::new(),
             handshake_ack_deadline: None,
             datagram_sealed: false,
-            flight_saved_records: Vec::new(),
+            flight_saved_records: SavedFlight::default(),
             timers,
             release_app_data: false,
             exporter_master_secret: None,
@@ -292,22 +370,37 @@ impl Engine {
     ) {
         self.timers = timers;
         self.transcript.extend_from_slice(transcript_bytes);
-        let fragment_size = self.config.mtu() - 25;
-        for (index, body) in fragment[12..].chunks(fragment_size).enumerate() {
-            let mut saved_fragment = self.pop_buffer();
-            saved_fragment.extend_from_slice(&fragment[..6]);
-            saved_fragment.extend_from_slice(&((index * fragment_size) as u32).to_be_bytes()[1..]);
-            saved_fragment.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
-            saved_fragment.extend_from_slice(body);
-            self.flight_saved_records.push(Entry {
-                content_type: ContentType::Handshake,
-                epoch: 0,
-                send_seq: index as u64,
-                fragment_len: saved_fragment.len(),
-                fragment: saved_fragment,
-                acked: false,
-            });
+        #[cfg(feature = "pqc")]
+        if record_count > 1 {
+            self.expand_hybrid_flight();
+            let fragments = client_hello_fragments(fragment, self.config.mtu());
+            for (index, (handshake, body)) in fragments.enumerate() {
+                let mut saved_fragment = self.pop_buffer();
+                handshake.serialize(body, &mut saved_fragment);
+                self.flight_saved_records.push(Entry {
+                    content_type: ContentType::Handshake,
+                    epoch: 0,
+                    send_seq: index as u64,
+                    fragment_len: saved_fragment.len(),
+                    fragment: saved_fragment,
+                    acked: false,
+                });
+            }
+            self.next_handshake_seq_no = 1;
+            self.sequence_epoch_0.sequence_number += record_count;
+            return;
         }
+
+        let mut saved_fragment = self.pop_buffer();
+        saved_fragment.extend_from_slice(fragment);
+        self.flight_saved_records.push(Entry {
+            content_type: ContentType::Handshake,
+            epoch: 0,
+            send_seq: 0,
+            fragment_len: saved_fragment.len(),
+            fragment: saved_fragment,
+            acked: false,
+        });
         self.next_handshake_seq_no = 1;
         // Advance past all record sequences used by the hybrid CH.
         // Defense-in-depth: guard against epoch-0 sequence overflow.
@@ -316,6 +409,11 @@ impl Engine {
             .sequence_number
             .saturating_add(record_count)
             .min(MAX_SEQUENCE_NUMBER);
+    }
+
+    #[cfg(feature = "pqc")]
+    pub fn expand_hybrid_flight(&mut self) {
+        self.flight_saved_records.expand();
     }
 
     pub fn config(&self) -> &Config {
@@ -742,7 +840,7 @@ impl Engine {
         // which causes duplicate handshake fragments at the receiver.
         self.seal_current_datagram();
 
-        for entry in &mut records {
+        for entry in records.iter_mut() {
             // Selective retransmission: skip records that have been ACKed
             if entry.acked {
                 continue;
@@ -1454,7 +1552,7 @@ impl Engine {
             );
 
             // Mark matching flight entries as acknowledged
-            for entry in &mut self.flight_saved_records {
+            for entry in self.flight_saved_records.iter_mut() {
                 if entry.epoch as u64 == ack_epoch && entry.was_sent_as(ack_seq) {
                     entry.acked = true;
                 }

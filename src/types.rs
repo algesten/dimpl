@@ -17,6 +17,7 @@ use crate::time_tricks::InstantExt;
 use crate::{CryptoError, SeededRng};
 
 pub type NamedGroupVec = ArrayVec<NamedGroup, { NamedGroup::supported().len() }>;
+pub type Dtls13NamedGroupVec = ArrayVec<NamedGroup, { NamedGroup::DTLS13_GROUP_COUNT }>;
 
 // ============================================================================
 // Random
@@ -155,7 +156,9 @@ impl NamedGroup {
 
     /// Returns true if this is not a known TLS named group wire value.
     pub const fn is_unknown(&self) -> bool {
-        !matches!(*self, Self(1..=25 | 29..=30 | 0x11EC))
+        let recognized_classical = matches!(*self, Self(1..=25 | 29..=30));
+        let recognized_hybrid = cfg!(feature = "pqc") && self.0 == Self::X25519MLKEM768.0;
+        !(recognized_classical || recognized_hybrid)
     }
 
     /// Parse a `NamedGroup` from wire format.
@@ -169,8 +172,8 @@ impl NamedGroup {
         Self::supported().contains(self)
     }
 
-    /// All recognized named groups (every non-`Unknown` variant).
-    pub const fn all() -> &'static [NamedGroup; 28] {
+    /// All recognized classical named groups.
+    pub const fn all() -> &'static [NamedGroup; 27] {
         &[
             NamedGroup::Sect163k1,
             NamedGroup::Sect163r1,
@@ -199,19 +202,24 @@ impl NamedGroup {
             NamedGroup::Secp521r1,
             NamedGroup::X25519,
             NamedGroup::X448,
-            NamedGroup::X25519MLKEM768,
         ]
     }
 
     /// Supported named groups in preference order.
-    pub const fn supported() -> &'static [NamedGroup; 5] {
+    pub const fn supported() -> &'static [NamedGroup; 4] {
         &[
-            NamedGroup::X25519MLKEM768,
-            NamedGroup::Secp384r1,
             NamedGroup::X25519,
             NamedGroup::Secp256r1,
+            NamedGroup::Secp384r1,
             NamedGroup::Secp521r1,
         ]
+    }
+
+    pub(crate) const DTLS13_GROUP_COUNT: usize =
+        Self::supported().len() + cfg!(feature = "pqc") as usize;
+
+    pub(crate) fn is_dtls13_group(&self) -> bool {
+        self.is_supported() || (cfg!(feature = "pqc") && *self == Self::X25519MLKEM768)
     }
 }
 
@@ -245,6 +253,7 @@ impl fmt::Debug for NamedGroup {
             NamedGroup::Secp521r1 => f.write_str("Secp521r1"),
             NamedGroup::X25519 => f.write_str("X25519"),
             NamedGroup::X448 => f.write_str("X448"),
+            #[cfg(feature = "pqc")]
             NamedGroup::X25519MLKEM768 => f.write_str("X25519MLKEM768"),
             _ => f.debug_tuple("Unknown").field(&self.0).finish(),
         }

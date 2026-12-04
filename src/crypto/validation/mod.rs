@@ -42,13 +42,11 @@ impl CryptoProvider {
     /// - X25519MLKEM768 (DTLS 1.3 only)
     pub fn supported_kx_groups(&self) -> impl Iterator<Item = &'static dyn SupportedKxGroup> {
         self.kx_groups.iter().copied().filter(|kx| {
+            let group = kx.name();
             matches!(
-                kx.name(),
-                NamedGroup::X25519
-                    | NamedGroup::Secp256r1
-                    | NamedGroup::Secp384r1
-                    | NamedGroup::X25519MLKEM768
-            )
+                group,
+                NamedGroup::X25519 | NamedGroup::Secp256r1 | NamedGroup::Secp384r1
+            ) || (cfg!(feature = "pqc") && group == NamedGroup::X25519MLKEM768)
         })
     }
 
@@ -380,23 +378,55 @@ impl CryptoProvider {
                     source: e,
                 })
             })?;
-            let mut bob_pub = Buf::new();
-            let mut bob_secret = Buf::new();
-            kx.complete_exchange(alice.pub_key(), &mut bob_pub, &mut bob_secret)
-                .map_err(|e| {
+            let (alice_secret, bob_secret) = if group == NamedGroup::X25519MLKEM768 {
+                let mut bob_pub = Buf::new();
+                let mut bob_secret = Buf::new();
+                kx.complete_exchange(alice.pub_key(), &mut bob_pub, &mut bob_secret)
+                    .map_err(|e| {
+                        provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                            group,
+                            source: e,
+                        })
+                    })?;
+
+                let mut alice_secret = Buf::new();
+                alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
                     provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
                         group,
                         source: e,
                     })
                 })?;
 
-            let mut alice_secret = Buf::new();
-            alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
-                provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
-                    group,
-                    source: e,
-                })
-            })?;
+                (alice_secret, bob_secret)
+            } else {
+                let bob = kx.start_exchange(Buf::new()).map_err(|e| {
+                    provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
+                        group,
+                        source: e,
+                    })
+                })?;
+
+                let alice_pub = alice.pub_key().to_vec();
+                let bob_pub = bob.pub_key().to_vec();
+
+                let mut alice_secret = Buf::new();
+                alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
+                    provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                        group,
+                        source: e,
+                    })
+                })?;
+
+                let mut bob_secret = Buf::new();
+                bob.complete(&alice_pub, &mut bob_secret).map_err(|e| {
+                    provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                        group,
+                        source: e,
+                    })
+                })?;
+
+                (alice_secret, bob_secret)
+            };
 
             if alice_secret.as_ref() != bob_secret.as_ref() {
                 return Err(provider_error(

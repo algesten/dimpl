@@ -43,7 +43,7 @@
 //! - **AEAD**: AES‑GCM 128/256, ChaCha20‑Poly1305 (no CBC/EtM modes).
 //! - **Key exchange**: ECDHE (P‑256/P‑384), X25519
 //! - **Post-quantum key exchange**: RustCrypto's opt-in `pqc` feature prefers
-//!   X25519MLKEM768, P-384, X25519, P-256 for DTLS 1.3; DTLS 1.2 skips the hybrid group.
+//!   X25519MLKEM768 for DTLS 1.3. Classical group preferences stay the same.
 //!   Initial DTLS 1.3 key shares include hybrid and P-384 when both are allowed.
 //!   Without `pqc`, existing preferences are unchanged. Certificate signatures remain ECDSA.
 //!   `pqc` does not enable a provider; use both `rust-crypto` and `pqc` for RustCrypto PQC.
@@ -253,7 +253,7 @@ mod dtls13;
 use dtls12::{Client as Client12, Server as Server12};
 use dtls13::{Client as Client13, Server as Server13};
 
-use auto::ClientPending;
+use auto::{ClientPending, DetectedVersion};
 
 mod auto;
 mod time_tricks;
@@ -729,7 +729,7 @@ impl Dtls {
 
         // Check version before taking inner — returning an error
         // while inner is None would leave us unable to poll/timeout.
-        if matches!(version, auto::DetectedVersion::Unknown) {
+        if matches!(version, DetectedVersion::Unknown) {
             return Ok(());
         }
 
@@ -738,15 +738,19 @@ impl Dtls {
         let Inner::ClientPending(cp) = inner else {
             unreachable!()
         };
-        let (hybrid, config, certificate, now, timers, packets) = cp.into_parts();
+        let (hybrid, config, certificate, now, timers, buffered) = cp.into_parts();
+        let packets = buffered
+            .iter()
+            .map(AsRef::as_ref)
+            .chain(buffered.is_empty().then_some(packet));
         match version {
-            auto::DetectedVersion::Dtls12 => {
+            DetectedVersion::Dtls12 => {
                 let mut client12 =
                     Client12::new_from_hybrid(hybrid, config, certificate, now, timers);
                 // Feed the HVR to Client12 — it enters
                 // AwaitHelloVerifyRequest and processes the cookie.
                 for packet in packets {
-                    if let Err(e) = client12.handle_packet(&packet) {
+                    if let Err(e) = client12.handle_packet(packet) {
                         self.inner = Some(Inner::Client12(client12));
                         return Err(e);
                     }
@@ -754,11 +758,11 @@ impl Dtls {
                 self.inner = Some(Inner::Client12(client12));
                 Ok(())
             }
-            auto::DetectedVersion::Dtls13 => {
+            DetectedVersion::Dtls13 => {
                 let mut client13 =
                     Client13::new_from_hybrid(hybrid, config, certificate, now, timers);
                 for packet in packets {
-                    if let Err(e) = client13.handle_packet(&packet) {
+                    if let Err(e) = client13.handle_packet(packet) {
                         self.inner = Some(Inner::Client13(client13));
                         return Err(e);
                     }
@@ -766,7 +770,7 @@ impl Dtls {
                 self.inner = Some(Inner::Client13(client13));
                 Ok(())
             }
-            auto::DetectedVersion::Unknown => unreachable!(),
+            DetectedVersion::Unknown => unreachable!(),
         }
     }
 

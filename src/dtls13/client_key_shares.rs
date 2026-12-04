@@ -1,3 +1,5 @@
+use std::iter::once;
+
 use arrayvec::ArrayVec;
 
 use crate::buffer::Buf;
@@ -8,7 +10,9 @@ use crate::{Config, CryptoError, Error, NamedGroup, SecurityError};
 /// Ephemeral state for the client's primary and optional classical fallback shares.
 #[derive(Debug)]
 pub struct ClientKeyShares {
-    exchanges: ArrayVec<Box<dyn ActiveKeyExchange>, 2>,
+    primary: Box<dyn ActiveKeyExchange>,
+    #[cfg(feature = "pqc")]
+    fallback: Option<Box<dyn ActiveKeyExchange>>,
 }
 
 impl ClientKeyShares {
@@ -28,23 +32,40 @@ impl ClientKeyShares {
                 .next()
                 .ok_or(CryptoError::NoSupportedKeyExchangeGroups)?
         };
-        let mut exchanges = ArrayVec::new();
-        exchanges.push(group.start_exchange(buf)?);
-        if cfg!(feature = "pqc")
-            && selected_group.is_none()
-            && group.name() == NamedGroup::X25519MLKEM768
-            && let Some(fallback) = config
-                .kx_groups()
-                .find(|group| group.name() == NamedGroup::Secp384r1)
-        {
-            exchanges.push(fallback.start_exchange(Buf::new())?);
-        }
-        Ok(Self { exchanges })
+        let primary = group.start_exchange(buf)?;
+        #[cfg(feature = "pqc")]
+        let fallback = {
+            let offer_fallback =
+                selected_group.is_none() && group.name() == NamedGroup::X25519MLKEM768;
+            let find_fallback = || {
+                config
+                    .kx_groups()
+                    .find(|group| group.name() == NamedGroup::Secp384r1)
+            };
+            if offer_fallback && let Some(group) = find_fallback() {
+                Some(group.start_exchange(Buf::new())?)
+            } else {
+                None
+            }
+        };
+        Ok(Self {
+            primary,
+            #[cfg(feature = "pqc")]
+            fallback,
+        })
+    }
+
+    #[cfg(feature = "pqc")]
+    pub fn offers_hybrid(&self) -> bool {
+        self.primary.group() == NamedGroup::X25519MLKEM768
     }
 
     pub fn write_public_keys(&self, out: &mut Buf) -> KeyShareClientHello {
         let mut entries = ArrayVec::new();
-        for exchange in &self.exchanges {
+        let exchanges = once(&self.primary);
+        #[cfg(feature = "pqc")]
+        let exchanges = exchanges.chain(self.fallback.iter());
+        for exchange in exchanges {
             let start = out.len();
             out.extend_from_slice(exchange.pub_key());
             entries.push(KeyShareEntry {
@@ -56,17 +77,20 @@ impl ClientKeyShares {
     }
 
     pub fn complete(self, group: NamedGroup, peer_pub: &[u8], out: &mut Buf) -> Result<(), Error> {
-        let expected = self.exchanges[0].group();
-        let exchange = self
-            .exchanges
-            .into_iter()
-            .find(|exchange| exchange.group() == group)
-            .ok_or(Error::SecurityError(
-                SecurityError::ServerKeyShareGroupMismatch {
-                    expected,
-                    actual: group,
-                },
-            ))?;
+        let expected = self.primary.group();
+        let exchanges = once(self.primary);
+        #[cfg(feature = "pqc")]
+        let exchanges = exchanges.chain(self.fallback);
+        let mut exchanges = exchanges;
+        let exchange =
+            exchanges
+                .find(|exchange| exchange.group() == group)
+                .ok_or(Error::SecurityError(
+                    SecurityError::ServerKeyShareGroupMismatch {
+                        expected,
+                        actual: group,
+                    },
+                ))?;
         exchange.complete(peer_pub, out).map_err(Error::CryptoError)
     }
 }
@@ -109,14 +133,12 @@ mod tests {
             .kx_groups()
             .find(|group| group.name() == fallback.group)
             .expect("P-384 group");
+        let server_exchange = group.start_exchange(Buf::new()).expect("server exchange");
         let mut server_public = Buf::new();
+        server_public.extend_from_slice(server_exchange.pub_key());
         let mut server_secret = Buf::new();
-        group
-            .complete_exchange(
-                fallback.key_exchange(&wire),
-                &mut server_public,
-                &mut server_secret,
-            )
+        server_exchange
+            .complete(fallback.key_exchange(&wire), &mut server_secret)
             .expect("server selects fallback");
         let mut client_secret = Buf::new();
         shares

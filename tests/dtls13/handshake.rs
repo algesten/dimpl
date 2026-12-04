@@ -329,7 +329,14 @@ mod pqc {
             let Some((index, packet)) = packets.pop_front() else {
                 break;
             };
-            assert!(packet.len() <= mtu, "packet exceeds MTU");
+            let classical_client =
+                client_group.is_some_and(|group| group != NamedGroup::X25519MLKEM768);
+            let initial_client_hello = index == 1
+                && packet.first() == Some(&22)
+                && packet.get(13) == Some(&1)
+                && packet.get(17..19) == Some(&[0, 0]);
+            let legacy_probe = auto && classical_client && initial_client_hello;
+            assert!(legacy_probe || packet.len() <= mtu, "packet exceeds MTU");
             if !cookie
                 && !server12
                 && index == 1

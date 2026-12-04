@@ -155,7 +155,11 @@ impl Client {
         };
         let mut engine = Engine::new(config, auth);
         engine.set_client(true);
-        engine.inject_hybrid_client_hello(&hybrid.handshake_fragment, hybrid.record_count, timers);
+        engine.inject_hybrid_client_hello(
+            &hybrid.handshake_fragment,
+            hybrid.record_count(),
+            timers,
+        );
         let extension_data = engine.pop_buffer();
         let defragment_buffer = engine.pop_buffer();
 
@@ -376,7 +380,7 @@ impl State {
             .engine
             .create_handshake(MessageType::ClientHello, |body, engine| {
                 if let Some(hybrid) = &mut client.hybrid {
-                    hybrid.set_legacy_cookie(cookie);
+                    hybrid.set_legacy_cookie(cookie, engine.config());
                     hybrid.serialize(body);
                     return Ok(());
                 }

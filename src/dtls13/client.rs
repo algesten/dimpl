@@ -188,7 +188,7 @@ impl Client {
         engine.inject_hybrid_client_hello(
             &hybrid.transcript_bytes,
             &hybrid.handshake_fragment,
-            hybrid.record_count,
+            hybrid.record_count(),
             timers,
         );
         let extension_data = engine.pop_buffer();
@@ -428,21 +428,22 @@ impl State {
         let flight_no = if client.hello_retry { 3 } else { 1 };
         client.engine.flight_begin(flight_no);
 
-        let key_exchanges = if client.hello_retry && client.hrr_selected_group.is_none() {
-            client
-                .active_key_exchange
-                .take()
-                .ok_or(Error::InvalidState(
-                    crate::InvalidStateError::NoActiveKeyExchange,
-                ))?
+        // Generate key exchange for the first supported group (or HRR-selected group).
+        let key_exchanges = if let Some(key_exchanges) = client.active_key_exchange.take() {
+            key_exchanges
         } else {
             let kx_buf = client.engine.pop_buffer();
             ClientKeyShares::new(client.engine.config(), client.hrr_selected_group, kx_buf)
                 .map_err(Error::CryptoError)?
         };
 
+        #[cfg(feature = "pqc")]
+        if key_exchanges.offers_hybrid() {
+            client.engine.expand_hybrid_flight();
+        }
         // Build the key_share extension data into extension_data buffer
         client.extension_data.clear();
+        // Serialize extensions into extension_data
         let key_share = key_exchanges.write_public_keys(&mut client.extension_data);
         client.active_key_exchange = Some(key_exchanges);
 

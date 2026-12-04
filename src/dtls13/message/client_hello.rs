@@ -11,7 +11,7 @@ use nom::number::complete::{be_u8, be_u16};
 use nom::{Err, IResult};
 
 use crate::buffer::Buf;
-use crate::types::NamedGroupVec;
+use crate::types::Dtls13NamedGroupVec;
 use crate::util::{many0, many1};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub struct ClientHello {
 struct ParsedExtensions {
     supported_versions: Option<SupportedVersionsClientHello>,
     key_share: Option<KeyShareClientHello>,
-    supported_groups: Option<NamedGroupVec>,
+    supported_groups: Option<Dtls13NamedGroupVec>,
     srtp_profiles: Option<ArrayVec<SrtpProfileId, 3>>,
 }
 
@@ -208,7 +208,7 @@ impl ClientHello {
         self.parsed_extensions.key_share.as_ref()
     }
 
-    pub fn supported_groups(&self) -> Option<&NamedGroupVec> {
+    pub fn supported_groups(&self) -> Option<&Dtls13NamedGroupVec> {
         self.parsed_extensions.supported_groups.as_ref()
     }
 
