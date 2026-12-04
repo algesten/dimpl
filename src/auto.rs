@@ -15,7 +15,7 @@
 /// it starts a DTLS 1.3 server which handles fragment reassembly natively
 /// and falls back to DTLS 1.2 via [`Error::Dtls12Fallback`] if the
 /// reassembled ClientHello does not offer DTLS 1.3.
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 use std::iter::from_fn;
 use std::sync::Arc;
 use std::time::Instant;
@@ -25,7 +25,7 @@ use arrayvec::ArrayVec;
 use crate::UnexpectedMessageError;
 use crate::buffer::Buf;
 use crate::dtls12::message::Cookie;
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 use crate::dtls12::message::SupportedGroupsExtension as Dtls12SupportedGroups;
 use crate::dtls13::ClientKeyShares;
 use crate::dtls13::message::KeyShareClientHello;
@@ -33,11 +33,11 @@ use crate::dtls13::message::Random;
 use crate::dtls13::message::SignatureAlgorithmsExtension;
 use crate::dtls13::message::SupportedGroupsExtension;
 use crate::dtls13::message::UseSrtpExtension;
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 use crate::dtls13::message::{Body, Dtls13Record, Handshake, Header, MessageType};
 use crate::dtls13::message::{Extension, ExtensionType};
 use crate::timer::HandshakeTimers;
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 use crate::types::{ContentType, Sequence};
 use crate::{Config, DtlsCertificate, Error, Output, SeededRng, TimeoutError};
 // Extension type constants
@@ -69,7 +69,7 @@ pub(crate) struct HybridClientHello {
     /// Client random used in the ClientHello.
     pub random: Random,
 
-    /// Ephemeral key exchange state from the key_share extension.
+    /// ECDHE private key from the key_share extension, with any hybrid state.
     pub active_key_exchange: Option<ClientKeyShares>,
 
     cipher_suites: ArrayVec<u16, 16>,
@@ -84,7 +84,7 @@ pub(crate) struct HybridClientHello {
 
     /// DTLS handshake fragment: msg_type(1) + length(3) + message_seq(2)
     ///     + fragment_offset(3) + fragment_length(3) + CH body.
-    ///     Used by [`wire_packets`](Self::wire_packets) to build the on-wire records
+    ///     Used by [`wire_packet`](Self::wire_packet) to build the on-wire record
     ///     and by `Client12::new_from_hybrid` for transcript injection.
     pub handshake_fragment: Buf,
 }
@@ -100,6 +100,7 @@ impl HybridClientHello {
         let mut rng = SeededRng::new(config.rng_seed(), config.crypto_provider().secure_random);
         let random = Random::new(&mut rng)?;
 
+        // Start key exchange with the first supported group (filtered).
         let key_exchange =
             ClientKeyShares::new(config, None, Buf::new()).map_err(Error::CryptoError)?;
 
@@ -136,7 +137,7 @@ impl HybridClientHello {
         sg.serialize(&mut ext_buf);
         ext_entries.push((EXT_SUPPORTED_GROUPS, start, ext_buf.len()));
 
-        // 3. key_share
+        // 3. key_share (ECDHE public key or hybrid share)
         let mut key_data = Buf::new();
         let ks = key_exchange.write_public_keys(&mut key_data);
 
@@ -220,7 +221,7 @@ impl HybridClientHello {
             ext.extension_type != ExtensionType::SupportedVersions
                 && ext.extension_type != ExtensionType::KeyShare
         });
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if self.offers_hybrid() {
             let groups = _config
                 .kx_groups()
@@ -315,14 +316,14 @@ impl HybridClientHello {
     }
 
     pub fn record_count(&self) -> u64 {
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if self.offers_hybrid() {
             return client_hello_fragments(&self.handshake_fragment, self.mtu).len() as u64;
         }
         1
     }
 
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     fn offers_hybrid(&self) -> bool {
         self.active_key_exchange
             .as_ref()
@@ -330,7 +331,7 @@ impl HybridClientHello {
     }
 
     /// Build MTU-bounded DTLSPlaintext records for the hybrid CH.
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     fn wire_packets(&self, mtu: usize) -> Vec<Buf> {
         let mut fragment_buf = Buf::new();
         client_hello_fragments(&self.handshake_fragment, mtu)
@@ -355,7 +356,7 @@ impl HybridClientHello {
     }
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 pub fn client_hello_fragments(
     handshake: &[u8],
     mtu: usize,
@@ -388,7 +389,7 @@ pub(crate) struct ClientPending {
     wire_packet: Buf,
     /// Whether the wire_packet hasn't been polled yet.
     needs_send: bool,
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     fragmented: Option<Box<FragmentedProbe>>,
     /// Last time handle_timeout was called.
     last_now: Instant,
@@ -404,7 +405,7 @@ impl ClientPending {
         now: Instant,
     ) -> Result<Self, Error> {
         let hybrid = HybridClientHello::new(&config)?;
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         let fragmented = hybrid.offers_hybrid().then(|| {
             Box::new(FragmentedProbe {
                 wire_packets: hybrid.wire_packets(config.mtu()),
@@ -413,9 +414,9 @@ impl ClientPending {
                 server_hello_body: Buf::new(),
             })
         });
-        #[cfg(not(feature = "pqc"))]
+        #[cfg(not(all(feature = "pqc", feature = "rust-crypto")))]
         let wire_packet = hybrid.wire_packet();
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         let wire_packet = if fragmented.is_none() {
             hybrid.wire_packet()
         } else {
@@ -430,7 +431,7 @@ impl ClientPending {
             certificate,
             wire_packet,
             needs_send: true,
-            #[cfg(feature = "pqc")]
+            #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
             fragmented,
             last_now: now,
             timers,
@@ -455,7 +456,7 @@ impl ClientPending {
             })?;
         if resend {
             self.needs_send = true;
-            #[cfg(feature = "pqc")]
+            #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
             if let Some(probe) = &mut self.fragmented {
                 probe.next_packet = 0;
             }
@@ -464,7 +465,7 @@ impl ClientPending {
     }
 
     pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> Output<'a> {
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if let Some(probe) = &mut self.fragmented {
             if let Some(packet) = probe.wire_packets.get(probe.next_packet) {
                 let len = packet.len();
@@ -504,7 +505,7 @@ impl ClientPending {
     pub fn close(&mut self) -> Result<(), Error> {
         self.closed = true;
         self.needs_send = false;
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if let Some(probe) = &mut self.fragmented {
             probe.next_packet = probe.wire_packets.len();
         }
@@ -513,7 +514,7 @@ impl ClientPending {
     }
 
     pub fn handle_packet(&mut self, packet: &[u8]) -> Result<DetectedVersion, Error> {
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if let Some(probe) = &mut self.fragmented {
             return probe.handle_packet(packet, self.config.max_queue_rx());
         }
@@ -545,18 +546,18 @@ impl ClientPending {
             certificate,
             last_now,
             timers,
-            #[cfg(feature = "pqc")]
+            #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
             fragmented,
             ..
         } = self;
         let packets = Vec::new();
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         let packets = fragmented.map_or(packets, |probe| (*probe).into_packets());
         (hybrid, config, certificate, last_now, timers, packets)
     }
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 struct FragmentedProbe {
     wire_packets: Vec<Buf>,
     next_packet: usize,
@@ -564,7 +565,7 @@ struct FragmentedProbe {
     server_hello_body: Buf,
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 impl FragmentedProbe {
     fn into_packets(mut self) -> Vec<Buf> {
         // Complete ServerHello before replaying ciphertext, including records
@@ -675,14 +676,14 @@ impl FragmentedProbe {
     }
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 fn is_ciphertext_packet(packet: &[u8]) -> bool {
     packet
         .first()
         .is_some_and(|byte| Dtls13Record::is_ciphertext_header(*byte))
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 fn server_hello_fragments(mut packet: &[u8]) -> impl Iterator<Item = (Header, &[u8])> {
     let records = from_fn(move || {
         let (remaining, record) = Dtls13Record::parse(packet, 0).ok()?;
@@ -706,7 +707,7 @@ fn server_hello_fragments(mut packet: &[u8]) -> impl Iterator<Item = (Header, &[
         .filter(|(header, _)| header.msg_type == MessageType::ServerHello)
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 fn same_pending_packet(buffered: &[u8], packet: &[u8]) -> bool {
     if buffered == packet {
         return true;

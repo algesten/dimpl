@@ -11,7 +11,7 @@ use crate::{Config, CryptoError, Error, NamedGroup, SecurityError};
 #[derive(Debug)]
 pub struct ClientKeyShares {
     primary: Box<dyn ActiveKeyExchange>,
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     fallback: Option<Box<dyn ActiveKeyExchange>>,
 }
 
@@ -33,7 +33,7 @@ impl ClientKeyShares {
                 .ok_or(CryptoError::NoSupportedKeyExchangeGroups)?
         };
         let primary = group.start_exchange(buf)?;
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         let fallback = {
             let offer_fallback =
                 selected_group.is_none() && group.name() == NamedGroup::X25519MLKEM768;
@@ -50,12 +50,12 @@ impl ClientKeyShares {
         };
         Ok(Self {
             primary,
-            #[cfg(feature = "pqc")]
+            #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
             fallback,
         })
     }
 
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     pub fn offers_hybrid(&self) -> bool {
         self.primary.group() == NamedGroup::X25519MLKEM768
     }
@@ -63,7 +63,7 @@ impl ClientKeyShares {
     pub fn write_public_keys(&self, out: &mut Buf) -> KeyShareClientHello {
         let mut entries = ArrayVec::new();
         let exchanges = once(&self.primary);
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         let exchanges = exchanges.chain(self.fallback.iter());
         for exchange in exchanges {
             let start = out.len();
@@ -76,22 +76,29 @@ impl ClientKeyShares {
         KeyShareClientHello { entries }
     }
 
-    pub fn complete(self, group: NamedGroup, peer_pub: &[u8], out: &mut Buf) -> Result<(), Error> {
+    pub fn select(self, group: NamedGroup) -> Result<Box<dyn ActiveKeyExchange>, Error> {
         let expected = self.primary.group();
         let exchanges = once(self.primary);
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         let exchanges = exchanges.chain(self.fallback);
         let mut exchanges = exchanges;
-        let exchange =
-            exchanges
-                .find(|exchange| exchange.group() == group)
-                .ok_or(Error::SecurityError(
-                    SecurityError::ServerKeyShareGroupMismatch {
-                        expected,
-                        actual: group,
-                    },
-                ))?;
-        exchange.complete(peer_pub, out).map_err(Error::CryptoError)
+        exchanges
+            .find(|exchange| exchange.group() == group)
+            .ok_or(Error::SecurityError(
+                SecurityError::ServerKeyShareGroupMismatch {
+                    expected,
+                    actual: group,
+                },
+            ))
+    }
+
+    #[cfg(all(test, feature = "rcgen"))]
+    pub fn test_exchange(primary: Box<dyn ActiveKeyExchange>) -> Self {
+        Self {
+            primary,
+            #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+            fallback: None,
+        }
     }
 }
 
@@ -111,7 +118,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     fn classical_fallback_completes_without_retry() {
         let config = config(None);
         let shares = ClientKeyShares::new(&config, None, Buf::new()).expect("client shares");
@@ -142,7 +149,9 @@ mod tests {
             .expect("server selects fallback");
         let mut client_secret = Buf::new();
         shares
-            .complete(fallback.group, &server_public, &mut client_secret)
+            .select(fallback.group)
+            .expect("select fallback")
+            .complete(&server_public, &mut client_secret)
             .expect("complete fallback");
         assert_eq!(client_secret.as_ref(), server_secret.as_ref());
     }
@@ -160,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     fn filtered_fallback_is_not_offered() {
         let config = config(Some(&[NamedGroup::X25519MLKEM768]));
         let shares = ClientKeyShares::new(&config, None, Buf::new()).expect("hybrid share");
@@ -170,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "pqc"))]
+    #[cfg(not(all(feature = "pqc", feature = "rust-crypto")))]
     fn classical_initial_share_is_unchanged() {
         let config = config(None);
         let shares = ClientKeyShares::new(&config, None, Buf::new()).expect("classical share");

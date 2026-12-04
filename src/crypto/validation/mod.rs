@@ -46,7 +46,8 @@ impl CryptoProvider {
             matches!(
                 group,
                 NamedGroup::X25519 | NamedGroup::Secp256r1 | NamedGroup::Secp384r1
-            ) || (cfg!(feature = "pqc") && group == NamedGroup::X25519MLKEM768)
+            ) || (cfg!(all(feature = "pqc", feature = "rust-crypto"))
+                && group == NamedGroup::X25519MLKEM768)
         })
     }
 
@@ -768,7 +769,14 @@ mod tests_rust_crypto {
     fn test_default_provider_has_kx_groups() {
         let provider = rust_crypto::default_provider();
         let count = provider.supported_kx_groups().count();
-        assert_eq!(count, if cfg!(feature = "pqc") { 4 } else { 3 });
+        assert_eq!(
+            count,
+            if cfg!(all(feature = "pqc", feature = "rust-crypto")) {
+                4
+            } else {
+                3
+            }
+        );
     }
 
     #[test]

@@ -553,10 +553,10 @@ pub struct CryptoProvider {
     // =========================================================================
     // Shared components (used by both DTLS 1.2 and DTLS 1.3)
     // =========================================================================
-    /// Implemented key exchange groups, in preference order.
+    /// Supported key exchange groups (P-256, P-384, X25519), in preference order.
     ///
-    /// This list determines the provider's capabilities, including hybrid key
-    /// exchange. Enabling `pqc` does not add groups to other providers.
+    /// Used for ECDHE key exchange in both DTLS versions. Providers can also
+    /// include a hybrid key exchange group for DTLS 1.3.
     /// DTLS 1.2 excludes groups whose `SupportedKxGroup::supports_dtls12` is false.
     pub kx_groups: &'static [&'static dyn SupportedKxGroup],
 

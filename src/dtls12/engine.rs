@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use super::queue::{QueueRx, QueueTx};
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 use crate::auto::client_hello_fragments;
 use crate::buffer::{Buf, BufferPool, TmpBuf};
 use crate::crypto::{Aad, Iv, Nonce};
@@ -186,7 +186,7 @@ impl Engine {
     ) {
         self.timers = timers;
         self.transcript.extend_from_slice(fragment);
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if record_count > 1 {
             for (handshake, body) in client_hello_fragments(fragment, self.config.mtu()) {
                 let mut saved_fragment = self.pop_buffer();

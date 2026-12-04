@@ -1,5 +1,5 @@
 use std::mem;
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 use std::ops::{Deref, DerefMut, RangeFull};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use arrayvec::ArrayVec;
 
 use super::queue::{QueueRx, QueueTx};
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 use crate::auto::client_hello_fragments;
 use crate::buffer::{Buf, BufferPool, TmpBuf};
 use crate::crypto::Aad;
@@ -196,10 +196,10 @@ struct Entry {
     acked: bool,
 }
 
-#[cfg(not(feature = "pqc"))]
+#[cfg(not(all(feature = "pqc", feature = "rust-crypto")))]
 type SavedFlight = ArrayVec<Entry, 12>;
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 // Keep the classical flight on the existing inline path.
 #[allow(clippy::large_enum_variant)]
 enum SavedFlight {
@@ -207,7 +207,7 @@ enum SavedFlight {
     Expanded(Vec<Entry>),
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 impl SavedFlight {
     fn push(&mut self, entry: Entry) {
         match self {
@@ -241,14 +241,14 @@ impl SavedFlight {
     }
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 impl Default for SavedFlight {
     fn default() -> Self {
         Self::Inline(ArrayVec::new())
     }
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 impl Deref for SavedFlight {
     type Target = [Entry];
 
@@ -260,7 +260,7 @@ impl Deref for SavedFlight {
     }
 }
 
-#[cfg(feature = "pqc")]
+#[cfg(all(feature = "pqc", feature = "rust-crypto"))]
 impl DerefMut for SavedFlight {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
@@ -370,7 +370,7 @@ impl Engine {
     ) {
         self.timers = timers;
         self.transcript.extend_from_slice(transcript_bytes);
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if record_count > 1 {
             self.expand_hybrid_flight();
             let fragments = client_hello_fragments(fragment, self.config.mtu());
@@ -411,7 +411,7 @@ impl Engine {
             .min(MAX_SEQUENCE_NUMBER);
     }
 
-    #[cfg(feature = "pqc")]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
     pub fn expand_hybrid_flight(&mut self) {
         self.flight_saved_records.expand();
     }

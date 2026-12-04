@@ -80,7 +80,8 @@ impl Random {
 
 /// Elliptic curves and key exchange groups (RFC 8422, RFC 8446).
 ///
-/// Includes ECDHE groups shared by DTLS 1.2/1.3 and DTLS 1.3-only hybrid groups.
+/// Used for Elliptic Curve Diffie-Hellman Ephemeral (ECDHE) key exchange.
+/// Classical groups are shared by DTLS 1.2 and DTLS 1.3. Hybrid groups use DTLS 1.3.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct NamedGroup(u16);
@@ -157,7 +158,8 @@ impl NamedGroup {
     /// Returns true if this is not a known TLS named group wire value.
     pub const fn is_unknown(&self) -> bool {
         let recognized_classical = matches!(*self, Self(1..=25 | 29..=30));
-        let recognized_hybrid = cfg!(feature = "pqc") && self.0 == Self::X25519MLKEM768.0;
+        let recognized_hybrid =
+            cfg!(all(feature = "pqc", feature = "rust-crypto")) && self.0 == Self::X25519MLKEM768.0;
         !(recognized_classical || recognized_hybrid)
     }
 
@@ -216,10 +218,12 @@ impl NamedGroup {
     }
 
     pub(crate) const DTLS13_GROUP_COUNT: usize =
-        Self::supported().len() + cfg!(feature = "pqc") as usize;
+        Self::supported().len() + cfg!(all(feature = "pqc", feature = "rust-crypto")) as usize;
 
     pub(crate) fn is_dtls13_group(&self) -> bool {
-        self.is_supported() || (cfg!(feature = "pqc") && *self == Self::X25519MLKEM768)
+        self.is_supported()
+            || (cfg!(all(feature = "pqc", feature = "rust-crypto"))
+                && *self == Self::X25519MLKEM768)
     }
 }
 
@@ -253,7 +257,7 @@ impl fmt::Debug for NamedGroup {
             NamedGroup::Secp521r1 => f.write_str("Secp521r1"),
             NamedGroup::X25519 => f.write_str("X25519"),
             NamedGroup::X448 => f.write_str("X448"),
-            #[cfg(feature = "pqc")]
+            #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
             NamedGroup::X25519MLKEM768 => f.write_str("X25519MLKEM768"),
             _ => f.debug_tuple("Unknown").field(&self.0).finish(),
         }
@@ -946,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "pqc"))]
+    #[cfg(not(all(feature = "pqc", feature = "rust-crypto")))]
     fn named_group_lists_keep_classical_shape_and_order() {
         assert_eq!(NamedGroup::all().len(), 27);
         assert_eq!(

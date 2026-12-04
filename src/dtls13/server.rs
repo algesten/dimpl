@@ -639,6 +639,7 @@ impl State {
             }
         }
 
+        // Select key exchange: find first client key_share with a group we support
         let matching_entry = key_shares
             .iter()
             .find(|entry| our_groups.contains(&entry.group));
@@ -733,7 +734,7 @@ impl State {
         let pub_key_start = 0;
         let pub_key_end = server.extension_data.len();
 
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if selected_group == NamedGroup::X25519MLKEM768 {
             server.engine.expand_hybrid_flight();
         }

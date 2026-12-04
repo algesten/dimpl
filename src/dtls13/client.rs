@@ -437,7 +437,7 @@ impl State {
                 .map_err(Error::CryptoError)?
         };
 
-        #[cfg(feature = "pqc")]
+        #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         if key_exchanges.offers_hybrid() {
             client.engine.expand_hybrid_flight();
         }
@@ -628,9 +628,12 @@ impl State {
                 crate::InvalidStateError::NoActiveKeyExchange,
             ))?;
 
+        let key_exchange = key_exchange.select(server_group)?;
         let peer_pub_key = key_share.entry.key_exchange(&client.defragment_buffer);
         let mut shared_secret = client.engine.pop_buffer();
-        key_exchange.complete(server_group, peer_pub_key, &mut shared_secret)?;
+        key_exchange
+            .complete(peer_pub_key, &mut shared_secret)
+            .map_err(Error::CryptoError)?;
 
         // Derive handshake secrets
         let (c_hs_traffic, s_hs_traffic, handshake_secret) =
@@ -1481,8 +1484,28 @@ mod tests {
 
     use super::*;
     use crate::Config;
-    use crate::SecurityError;
     use crate::certificate::generate_self_signed_certificate;
+    use crate::crypto::ActiveKeyExchange;
+    use crate::{CryptoError, SecurityError};
+
+    #[derive(Debug)]
+    struct TestKeyExchange {
+        group: NamedGroup,
+    }
+
+    impl ActiveKeyExchange for TestKeyExchange {
+        fn pub_key(&self) -> &[u8] {
+            &[]
+        }
+
+        fn complete(self: Box<Self>, _peer_pub: &[u8], _out: &mut Buf) -> Result<(), CryptoError> {
+            unreachable!("mismatched server key share should fail before completing ECDHE")
+        }
+
+        fn group(&self) -> NamedGroup {
+            self.group
+        }
+    }
 
     fn client() -> Client {
         let cert = generate_self_signed_certificate().expect("generate cert");
@@ -1775,10 +1798,10 @@ mod tests {
     #[test]
     fn server_key_share_group_mismatch_reports_expected_and_actual_groups() {
         let mut client = client();
-        client.active_key_exchange = Some(
-            ClientKeyShares::new(client.engine.config(), Some(NamedGroup::X25519), Buf::new())
-                .expect("start X25519 exchange"),
-        );
+        client.active_key_exchange =
+            Some(ClientKeyShares::test_exchange(Box::new(TestKeyExchange {
+                group: NamedGroup::X25519,
+            })));
 
         client
             .engine
