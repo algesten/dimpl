@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{Dtls, Output};
+use dimpl::{Dtls, NamedGroup, Output};
 
 use crate::common::*;
 
@@ -916,6 +916,7 @@ fn dtls13_queue_overflow_rx() {
     let config = Arc::new(
         Config::builder()
             .max_queue_rx(5)
+            .kx_groups(&[NamedGroup::X25519])
             .build()
             .expect("build config"),
     );

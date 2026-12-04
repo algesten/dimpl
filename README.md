@@ -44,6 +44,9 @@ Four constructors control which DTLS version is used:
   - `TLS_CHACHA20_POLY1305_SHA256`
 - **AEAD**: AES‑GCM 128/256, ChaCha20‑Poly1305 (no CBC/EtM modes).
 - **Key exchange**: ECDHE (P‑256/P‑384), X25519
+- **Post-quantum key exchange**: Both built-in providers support X25519MLKEM768 for DTLS 1.3.
+  Clients send a classical first share and offer the hybrid group for HelloRetryRequest.
+  Servers prefer the hybrid group when both peers support it. Certificate signatures remain ECDSA.
 - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384
 - **DTLS‑SRTP**: Exports keying material for `SRTP_AEAD_AES_256_GCM`,
   `SRTP_AEAD_AES_128_GCM`, and `SRTP_AES128_CM_SHA1_80` ([RFC 5764], [RFC 7714]).

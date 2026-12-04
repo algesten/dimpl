@@ -36,11 +36,15 @@ impl CryptoProvider {
     /// - X25519
     /// - P-256 (secp256r1)
     /// - P-384 (secp384r1)
+    /// - X25519MLKEM768 (DTLS 1.3 only)
     pub fn supported_kx_groups(&self) -> impl Iterator<Item = &'static dyn SupportedKxGroup> {
         self.kx_groups.iter().copied().filter(|kx| {
             matches!(
                 kx.name(),
-                NamedGroup::X25519 | NamedGroup::Secp256r1 | NamedGroup::Secp384r1
+                NamedGroup::X25519
+                    | NamedGroup::Secp256r1
+                    | NamedGroup::Secp384r1
+                    | NamedGroup::X25519MLKEM768
             )
         })
     }
@@ -100,7 +104,10 @@ impl CryptoProvider {
     /// Validate that ECDH cipher suites have matching key exchange groups.
     fn validate_kx_groups(&self) -> Result<(), Error> {
         if self.has_ecdh() {
-            let kx_count = self.supported_kx_groups().count();
+            let kx_count = self
+                .supported_kx_groups()
+                .filter(|kx| kx.name().is_supported())
+                .count();
             if kx_count == 0 {
                 return Err(provider_error(
                     CryptoProviderValidationError::EcdhCipherSuitesWithoutKeyExchangeGroups,
@@ -370,6 +377,33 @@ impl CryptoProvider {
                     source: e,
                 })
             })?;
+            if group == NamedGroup::X25519MLKEM768 {
+                let mut bob_pub = Buf::new();
+                let mut bob_secret = Buf::new();
+                kx.complete_exchange(alice.pub_key(), &mut bob_pub, &mut bob_secret)
+                    .map_err(|e| {
+                        provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                            group,
+                            source: e,
+                        })
+                    })?;
+
+                let mut alice_secret = Buf::new();
+                alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
+                    provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                        group,
+                        source: e,
+                    })
+                })?;
+
+                if alice_secret.as_ref() != bob_secret.as_ref() {
+                    return Err(provider_error(
+                        CryptoProviderValidationError::KeyExchangeMismatchedSharedSecret(group),
+                    ));
+                }
+                continue;
+            }
+
             let bob = kx.start_exchange(Buf::new()).map_err(|e| {
                 provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
                     group,
@@ -686,7 +720,7 @@ mod tests_aws_lc_rs {
     fn test_default_provider_has_kx_groups() {
         let provider = aws_lc_rs::default_provider();
         let count = provider.supported_kx_groups().count();
-        assert_eq!(count, 3); // X25519, P-256, and P-384
+        assert_eq!(count, 4); // X25519, P-256, P-384, and X25519MLKEM768
     }
 
     #[test]
@@ -736,7 +770,7 @@ mod tests_rust_crypto {
     fn test_default_provider_has_kx_groups() {
         let provider = rust_crypto::default_provider();
         let count = provider.supported_kx_groups().count();
-        assert_eq!(count, 3); // X25519, P-256, and P-384
+        assert_eq!(count, 4);
     }
 
     #[test]

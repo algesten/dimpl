@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{Config, Dtls, Output, SrtpProfile};
+use dimpl::{Config, Dtls, NamedGroup, Output, SrtpProfile};
 
 use crate::wolfssl_helper::{DtlsEvent, WolfDtlsCert};
 
@@ -2174,7 +2174,12 @@ fn dtls13_wolfssl_server_handles_out_of_order() {
 
     wolf_client.initiate().expect("initiate wolf client");
 
-    let config = dtls13_config();
+    let config = Arc::new(
+        Config::builder()
+            .kx_groups(&[NamedGroup::X25519])
+            .build()
+            .expect("classical configuration"),
+    );
     let now = Instant::now();
     let mut dimpl_server = Dtls::new_13(config, server_cert, now);
     dimpl_server.set_active(false);

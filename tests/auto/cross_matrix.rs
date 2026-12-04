@@ -49,7 +49,14 @@ fn make_endpoint(ver: Ver, config: Arc<Config>, active: bool) -> Dtls {
 }
 
 fn cfg(mtu: usize) -> Arc<Config> {
-    Arc::new(Config::builder().mtu(mtu).build().unwrap())
+    Arc::new(
+        Config::builder()
+            .mtu(mtu)
+            .max_queue_tx(50)
+            .max_queue_rx(50)
+            .build()
+            .unwrap(),
+    )
 }
 
 /// Drive a handshake to completion. Returns `None` if it fails to connect

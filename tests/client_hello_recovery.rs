@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dimpl::certificate::generate_self_signed_certificate;
-use dimpl::{Config, Dtls};
+use dimpl::{Config, Dtls, NamedGroup};
 
 #[path = "dtls13/common.rs"]
 mod common;
@@ -27,6 +27,7 @@ fn assert_client_hello_recovery(use_cookie: bool) {
     let config = Arc::new(
         Config::builder()
             .use_server_cookie(use_cookie)
+            .kx_groups(&[NamedGroup::X25519])
             .build()
             .expect("config"),
     );

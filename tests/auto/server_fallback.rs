@@ -537,7 +537,13 @@ fn auto_server_with_heavily_fragmented_dtls13_client_hello() {
     let server_cert = generate_self_signed_certificate().unwrap();
 
     // MTU=100 — heavy fragmentation (CH will be ~5-6 fragments)
-    let client_config = small_mtu_config(100);
+    let client_config = Arc::new(
+        Config::builder()
+            .mtu(100)
+            .max_queue_tx(50)
+            .build()
+            .expect("client config"),
+    );
     let server_config = default_config();
 
     let mut client = Dtls::new_13(client_config, client_cert, Instant::now());

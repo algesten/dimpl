@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{Config, Dtls};
+use dimpl::{Config, Dtls, NamedGroup};
 
 use crate::common::*;
 
@@ -245,6 +245,7 @@ fn dtls13_fragmented_handshake_with_packet_loss() {
     let config = Arc::new(
         Config::builder()
             .mtu(200)
+            .kx_groups(&[NamedGroup::X25519])
             .flight_retries(8)
             .handshake_timeout(Duration::from_secs(120))
             .build()

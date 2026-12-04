@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dimpl::certificate::generate_self_signed_certificate;
-use dimpl::{Config, Dtls, Output};
+use dimpl::{Config, Dtls, NamedGroup, Output};
 
 const UNAUTHENTICATED_INPUT: &[u8] = b"unauthenticated input";
 
@@ -147,6 +147,7 @@ fn dtls13_premature_corrupted_copy_does_not_block_retransmission() {
     let config = Arc::new(
         Config::builder()
             .mtu(200)
+            .kx_groups(&[NamedGroup::X25519])
             .use_server_cookie(false)
             .build()
             .expect("config"),

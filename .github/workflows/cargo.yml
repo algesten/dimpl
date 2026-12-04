@@ -25,6 +25,9 @@ jobs:
           - os: ubuntu-latest
             rust: stable
             feature: ""
+          - os: ubuntu-latest
+            rust: stable
+            feature: "rust-crypto,rcgen"
           # Cover other platforms once using the default feature set.
           - os: macos-latest
             rust: stable

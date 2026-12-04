@@ -5,12 +5,12 @@
 //!
 //! # Feature Flag
 //!
-//! This module is only available when the `rust-crypto` feature is enabled. The `rust-crypto`
-//! feature is included in the default features, so it's enabled by default. To use
-//! dimpl without this module, disable default features:
+//! This module is available when the `rust-crypto` feature is enabled. To use
+//! RustCrypto as the only built-in provider, disable default features and enable
+//! `rust-crypto`:
 //!
 //! ```toml
-//! dimpl = { version = "...", default-features = false }
+//! dimpl = { version = "...", default-features = false, features = ["rust-crypto"] }
 //! ```
 //!
 //! # Usage
@@ -45,12 +45,13 @@ pub(crate) mod hmac;
 mod kx_group;
 mod random;
 mod sign;
+mod x25519_mlkem768;
 
 use super::CryptoProvider;
 
 /// Get the default RustCrypto-based crypto provider.
 ///
-/// This provider implements all cryptographic operations required for DTLS 1.2
+/// This provider implements the cryptographic operations for DTLS 1.2 and DTLS 1.3
 /// using pure Rust crates from the RustCrypto organization.
 ///
 /// # Supported Cipher Suites
@@ -64,6 +65,7 @@ use super::CryptoProvider;
 /// - `x25519` (X25519 / Curve25519)
 /// - `secp256r1` (P-256, NIST Curve)
 /// - `secp384r1` (P-384, NIST Curve)
+/// - `X25519MLKEM768` (DTLS 1.3 only)
 ///
 /// # Supported Signature Algorithms
 ///
