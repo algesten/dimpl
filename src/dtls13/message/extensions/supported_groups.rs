@@ -32,6 +32,13 @@ impl SupportedGroupsExtension {
             current_input = rest;
             // Only add supported groups
             if group.is_dtls13_group() {
+                #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+                if !group.fits_dtls13_list(groups.len(), groups.iter().copied()) {
+                    return Err(Err::Failure(Error::new(
+                        group_input,
+                        ErrorKind::LengthValue,
+                    )));
+                }
                 groups
                     .try_push(group)
                     .map_err(|_| Err::Failure(Error::new(group_input, ErrorKind::LengthValue)))?;

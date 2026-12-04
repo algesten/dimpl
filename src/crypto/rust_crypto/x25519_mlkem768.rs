@@ -8,7 +8,7 @@ use ml_kem::TryKeyInit;
 use ml_kem::kem::{Decapsulate, Encapsulate};
 use ml_kem::{Ciphertext, DecapsulationKey768, EncapsulationKey768, Kem, KeyExport, MlKem768};
 
-use x25519_dalek::{EphemeralSecret, PublicKey};
+use x25519_dalek::{EphemeralSecret, PublicKey, SharedSecret};
 
 use crate::CryptoError;
 use crate::buffer::Buf;
@@ -105,10 +105,7 @@ impl ActiveKeyExchange for HybridKeyExchange {
     }
 }
 
-fn complete_x25519(
-    secret: EphemeralSecret,
-    peer_pub: &[u8],
-) -> Result<x25519_dalek::SharedSecret, CryptoError> {
+fn complete_x25519(secret: EphemeralSecret, peer_pub: &[u8]) -> Result<SharedSecret, CryptoError> {
     let bytes: [u8; X25519_LEN] = peer_pub
         .try_into()
         .map_err(|_| CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))?;

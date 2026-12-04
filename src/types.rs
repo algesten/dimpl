@@ -225,6 +225,21 @@ impl NamedGroup {
             || (cfg!(all(feature = "pqc", feature = "rust-crypto"))
                 && *self == Self::X25519MLKEM768)
     }
+
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+    pub(crate) fn fits_dtls13_list(
+        self,
+        len: usize,
+        mut offered: impl Iterator<Item = Self>,
+    ) -> bool {
+        if self == Self::X25519MLKEM768 {
+            return !offered.any(|group| group == Self::X25519MLKEM768);
+        }
+        let classical_limit = Self::supported().len();
+        let spare_classical_slot = len < classical_limit;
+        spare_classical_slot
+            || (len == classical_limit && offered.any(|group| group == Self::X25519MLKEM768))
+    }
 }
 
 impl fmt::Debug for NamedGroup {

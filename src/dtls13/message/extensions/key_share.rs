@@ -75,6 +75,13 @@ impl KeyShareClientHello {
                 entries_base_offset + (rest.as_ptr() as usize - entries_data.as_ptr() as usize);
             let (r, entry) = KeyShareEntry::parse(rest, entry_offset)?;
             if entry.group.is_dtls13_group() {
+                #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+                {
+                    let offered = entries.iter().map(|share: &KeyShareEntry| share.group);
+                    if !entry.group.fits_dtls13_list(entries.len(), offered) {
+                        return Err(Err::Failure(Error::new(rest, ErrorKind::LengthValue)));
+                    }
+                }
                 entries
                     .try_push(entry)
                     .map_err(|_| Err::Failure(Error::new(rest, ErrorKind::LengthValue)))?;
