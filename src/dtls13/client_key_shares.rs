@@ -3,7 +3,7 @@ use std::iter::once;
 use arrayvec::ArrayVec;
 
 use crate::buffer::Buf;
-use crate::crypto::ActiveKeyExchange;
+use crate::crypto::{ActiveKeyExchange, SupportedKxGroup};
 use crate::dtls13::message::{KeyShareClientHello, KeyShareEntry};
 use crate::{Config, CryptoError, Error, NamedGroup, SecurityError};
 
@@ -21,24 +21,39 @@ impl ClientKeyShares {
         selected_group: Option<NamedGroup>,
         buf: Buf,
     ) -> Result<Self, CryptoError> {
-        let group = if let Some(selected) = selected_group {
+        let group = Self::find_group(config, selected_group)?;
+        Self::start(config, group, selected_group.is_none(), buf)
+    }
+
+    pub fn find_group(
+        config: &Config,
+        selected_group: Option<NamedGroup>,
+    ) -> Result<&'static dyn SupportedKxGroup, CryptoError> {
+        if let Some(selected) = selected_group {
             config
                 .kx_groups()
                 .find(|group| group.name() == selected)
-                .ok_or(CryptoError::KeyExchangeGroupNotFound(selected))?
+                .ok_or(CryptoError::KeyExchangeGroupNotFound(selected))
         } else {
             config
                 .kx_groups()
                 .next()
-                .ok_or(CryptoError::NoSupportedKeyExchangeGroups)?
-        };
+                .ok_or(CryptoError::NoSupportedKeyExchangeGroups)
+        }
+    }
+
+    pub fn start(
+        _config: &Config,
+        group: &'static dyn SupportedKxGroup,
+        _initial: bool,
+        buf: Buf,
+    ) -> Result<Self, CryptoError> {
         let primary = group.start_exchange(buf)?;
         #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
         let fallback = {
-            let offer_fallback =
-                selected_group.is_none() && group.name() == NamedGroup::X25519MLKEM768;
+            let offer_fallback = _initial && group.name() == NamedGroup::X25519MLKEM768;
             let find_fallback = || {
-                config
+                _config
                     .kx_groups()
                     .find(|group| group.name() == NamedGroup::Secp384r1)
             };

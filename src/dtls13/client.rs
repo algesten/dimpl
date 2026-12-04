@@ -432,9 +432,17 @@ impl State {
         let key_exchanges = if let Some(key_exchanges) = client.active_key_exchange.take() {
             key_exchanges
         } else {
+            let selected_group = client.hrr_selected_group;
+            let group = ClientKeyShares::find_group(client.engine.config(), selected_group)
+                .map_err(Error::CryptoError)?;
             let kx_buf = client.engine.pop_buffer();
-            ClientKeyShares::new(client.engine.config(), client.hrr_selected_group, kx_buf)
-                .map_err(Error::CryptoError)?
+            ClientKeyShares::start(
+                client.engine.config(),
+                group,
+                selected_group.is_none(),
+                kx_buf,
+            )
+            .map_err(Error::CryptoError)?
         };
 
         #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
