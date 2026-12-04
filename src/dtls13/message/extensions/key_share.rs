@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn too_many_duplicate_supported_key_shares_are_rejected() {
         let mut message = Vec::new();
-        let count = NamedGroup::DTLS13_GROUP_COUNT + 1;
+        let count = NamedGroup::supported().len() + 1;
         message.extend_from_slice(&(count as u16 * 5).to_be_bytes());
         for _ in 0..count {
             message.extend_from_slice(&NamedGroup::X25519.as_u16().to_be_bytes());
