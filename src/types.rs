@@ -170,6 +170,14 @@ impl NamedGroup {
         Self::supported().contains(self)
     }
 
+    pub(crate) fn is_supported_for(&self, version: ProtocolVersion) -> bool {
+        match version {
+            ProtocolVersion::DTLS1_2 => self.is_supported(),
+            ProtocolVersion::DTLS1_3 => self.is_supported() || *self == Self::X25519MLKEM768,
+            _ => false,
+        }
+    }
+
     /// All recognized classical named groups.
     pub const fn all() -> &'static [NamedGroup; 27] {
         &[

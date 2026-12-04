@@ -1,5 +1,5 @@
 use crate::buffer::Buf;
-use crate::types::NamedGroup;
+use crate::types::{NamedGroup, ProtocolVersion};
 use arrayvec::ArrayVec;
 use nom::Err;
 use nom::IResult;
@@ -32,7 +32,7 @@ impl SupportedGroupsExtension {
             let (rest, group) = NamedGroup::parse(group_input)?;
             current_input = rest;
             // Only add supported groups
-            if group.is_supported() || group == NamedGroup::X25519MLKEM768 {
+            if group.is_supported_for(ProtocolVersion::DTLS1_3) {
                 groups
                     .try_push(group)
                     .map_err(|_| Err::Failure(Error::new(group_input, ErrorKind::LengthValue)))?;

@@ -1,5 +1,5 @@
 use crate::buffer::Buf;
-use crate::types::NamedGroup;
+use crate::types::{NamedGroup, ProtocolVersion};
 use arrayvec::ArrayVec;
 use nom::Err;
 use nom::IResult;
@@ -74,7 +74,7 @@ impl KeyShareClientHello {
             let entry_offset =
                 entries_base_offset + (rest.as_ptr() as usize - entries_data.as_ptr() as usize);
             let (r, entry) = KeyShareEntry::parse(rest, entry_offset)?;
-            if entry.group.is_supported() || entry.group == NamedGroup::X25519MLKEM768 {
+            if entry.group.is_supported_for(ProtocolVersion::DTLS1_3) {
                 entries
                     .try_push(entry)
                     .map_err(|_| Err::Failure(Error::new(rest, ErrorKind::LengthValue)))?;
