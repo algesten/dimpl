@@ -169,7 +169,7 @@ impl NamedGroup {
         Ok((input, NamedGroup::from_u16(value)))
     }
 
-    /// Returns true if this named group is supported by this implementation.
+    /// Returns true if this named group is supported for classical key exchange.
     pub fn is_supported(&self) -> bool {
         Self::supported().contains(self)
     }
@@ -207,7 +207,7 @@ impl NamedGroup {
         ]
     }
 
-    /// Supported named groups in preference order.
+    /// Supported classical named groups in preference order.
     pub const fn supported() -> &'static [NamedGroup; 4] {
         &[
             NamedGroup::X25519,

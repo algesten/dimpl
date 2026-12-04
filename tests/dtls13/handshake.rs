@@ -325,25 +325,27 @@ mod pqc {
                 packets.push_back((1 - index, packet));
             }
         }
+        let expect_first_p384_share =
+            !cookie && !server12 && server_group == Some(NamedGroup::Secp384r1);
+        // Reorder the fragmented ServerHello while auto-detection owns the flight.
+        let reverse_delivery = auto
+            && mtu == 200
+            && !server12
+            && !cookie
+            && matches!(client_group, None | Some(NamedGroup::X25519MLKEM768))
+            && matches!(server_group, None | Some(NamedGroup::X25519MLKEM768));
         for _ in 0..1000 {
             let Some((index, packet)) = packets.pop_front() else {
                 break;
             };
             let classical_client =
                 client_group.is_some_and(|group| group != NamedGroup::X25519MLKEM768);
-            let initial_client_hello = index == 1
-                && packet.first() == Some(&22)
-                && packet.get(13) == Some(&1)
-                && packet.get(17..19) == Some(&[0, 0]);
+            let is_client_hello =
+                index == 1 && packet.first() == Some(&22) && packet.get(13) == Some(&1);
+            let initial_client_hello = is_client_hello && packet.get(17..19) == Some(&[0, 0]);
             let legacy_probe = auto && classical_client && initial_client_hello;
             assert!(legacy_probe || packet.len() <= mtu, "packet exceeds MTU");
-            if !cookie
-                && !server12
-                && index == 1
-                && server_group == Some(NamedGroup::Secp384r1)
-                && packet[0] == 22
-                && packet[13] == 1
-            {
+            if expect_first_p384_share && is_client_hello {
                 assert_eq!(&packet[17..19], &[0, 0], "P-384 must not need a retry");
             }
             let endpoint = if index == 0 { &mut client } else { &mut server };
@@ -361,14 +363,7 @@ mod pqc {
                 keying_material[index] = out.keying_material;
             }
             for packet in out.packets {
-                // Reorder the fragmented ServerHello while auto-detection owns the flight.
-                if auto
-                    && mtu == 200
-                    && !server12
-                    && !cookie
-                    && matches!(client_group, None | Some(NamedGroup::X25519MLKEM768))
-                    && matches!(server_group, None | Some(NamedGroup::X25519MLKEM768))
-                {
+                if reverse_delivery {
                     packets.push_front((1 - index, packet));
                 } else {
                     packets.push_back((1 - index, packet));
