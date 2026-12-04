@@ -70,7 +70,7 @@ impl ClientHello {
         if has_ecdh {
             // Add supported groups extension from config
             let mut groups = super::NamedGroupVec::new();
-            for kx_group in config.kx_groups().filter(|g| g.supports_dtls12()) {
+            for kx_group in config.kx_groups().filter(|g| g.name().is_supported()) {
                 groups.push(kx_group.name());
             }
             let supported_groups = SupportedGroupsExtension { groups };

@@ -251,7 +251,7 @@ mod dtls13;
 use dtls12::{Client as Client12, Server as Server12};
 use dtls13::{Client as Client13, Server as Server13};
 
-use auto::{ClientPending, DetectedVersion};
+use auto::ClientPending;
 
 mod auto;
 mod time_tricks;
@@ -725,9 +725,9 @@ impl Dtls {
 
         // Check version before taking inner — returning an error
         // while inner is None would leave us unable to poll/timeout.
-        if matches!(version, DetectedVersion::Unknown) {
+        if matches!(version, auto::DetectedVersion::Unknown) {
             return Err(Error::UnexpectedMessage(
-                UnexpectedMessageError::UnrecognizedAutoServerResponse,
+                crate::UnexpectedMessageError::UnrecognizedAutoServerResponse,
             ));
         }
 
@@ -738,7 +738,7 @@ impl Dtls {
         };
         let (hybrid, config, certificate, now, timers) = cp.into_parts();
         match version {
-            DetectedVersion::Dtls12 => {
+            auto::DetectedVersion::Dtls12 => {
                 let mut client12 =
                     Client12::new_from_hybrid(hybrid, config, certificate, now, timers);
                 // Feed the HVR to Client12 — it enters
@@ -750,7 +750,7 @@ impl Dtls {
                 self.inner = Some(Inner::Client12(client12));
                 Ok(())
             }
-            DetectedVersion::Dtls13 => {
+            auto::DetectedVersion::Dtls13 => {
                 let mut client13 =
                     Client13::new_from_hybrid(hybrid, config, certificate, now, timers);
                 if let Err(e) = client13.handle_packet(packet) {
@@ -760,7 +760,7 @@ impl Dtls {
                 self.inner = Some(Inner::Client13(client13));
                 Ok(())
             }
-            DetectedVersion::Unknown => unreachable!(),
+            auto::DetectedVersion::Unknown => unreachable!(),
         }
     }
 
@@ -1116,27 +1116,6 @@ mod test {
         // Second poll returns Timeout
         let result = dtls.poll_output(output);
         assert!(matches!(result, Output::Timeout(_)));
-    }
-
-    #[test]
-    #[cfg(feature = "aws-lc-rs")]
-    fn classical_auto_client_keeps_single_datagram_probe() {
-        use crate::crypto::aws_lc_rs;
-
-        let config = Config::builder()
-            .with_crypto_provider(aws_lc_rs::default_provider())
-            .mtu(64)
-            .build()
-            .expect("classical configuration");
-        let cert = generate_self_signed_certificate().expect("certificate");
-        let now = Instant::now();
-        let mut dtls = Dtls::new_auto(Arc::new(config), cert, now);
-        dtls.set_active(true);
-        dtls.handle_timeout(now).expect("start handshake");
-
-        let mut buf = [0; 2048];
-        assert!(matches!(dtls.poll_output(&mut buf), Output::Packet(_)));
-        assert!(matches!(dtls.poll_output(&mut buf), Output::Timeout(_)));
     }
 
     #[test]

@@ -13,8 +13,8 @@
 ///
 /// The initial ClientHello carries a classical share. When the configured
 /// groups include X25519MLKEM768, the client advertises it in `supported_groups`
-/// so the server can request it in a HelloRetryRequest. The retry identifies DTLS 1.3 before the larger
-/// key shares are exchanged, so the versioned engine handles their
+/// so the server can request it in a HelloRetryRequest. The retry identifies
+/// DTLS 1.3 before the larger key shares are exchanged, so the versioned engine handles their
 /// fragmentation and auto-sense only handles a single-record probe. Some
 /// embedded peers reject fragmented initial ClientHellos by default. See
 /// [Pion's interoperability notes](https://joturk.net/posts/dtls#why-tls-falls-apart-on-postcards).
@@ -28,19 +28,20 @@ use std::time::Instant;
 
 use arrayvec::ArrayVec;
 
-use crate::NamedGroup;
 use crate::buffer::Buf;
+use crate::crypto::ActiveKeyExchange;
 use crate::dtls12::message::Cookie;
 use crate::dtls12::message::SupportedGroupsExtension as Dtls12SupportedGroups;
-use crate::dtls13::ClientKeyShares;
 use crate::dtls13::message::KeyShareClientHello;
+use crate::dtls13::message::KeyShareEntry;
 use crate::dtls13::message::Random;
 use crate::dtls13::message::SignatureAlgorithmsExtension;
 use crate::dtls13::message::SupportedGroupsExtension;
 use crate::dtls13::message::UseSrtpExtension;
 use crate::dtls13::message::{Extension, ExtensionType};
 use crate::timer::HandshakeTimers;
-use crate::{Config, DtlsCertificate, Error, Output, SeededRng, TimeoutError};
+use crate::types::NamedGroup;
+use crate::{Config, CryptoError, DtlsCertificate, Error, Output, SeededRng, TimeoutError};
 // Extension type constants
 const EXT_SUPPORTED_GROUPS: u16 = 0x000A;
 const EXT_EC_POINT_FORMATS: u16 = 0x000B;
@@ -71,7 +72,7 @@ pub(crate) struct HybridClientHello {
     pub random: Random,
 
     /// ECDHE private key from the key_share extension.
-    pub active_key_exchange: Option<ClientKeyShares>,
+    pub active_key_exchange: Option<Box<dyn ActiveKeyExchange>>,
 
     cipher_suites: ArrayVec<u16, 16>,
     cookie: Cookie,
@@ -102,8 +103,14 @@ impl HybridClientHello {
         let random = Random::new(&mut rng)?;
 
         // Start a classical key exchange for the initial probe.
-        let key_exchange =
-            ClientKeyShares::new_auto(config, Buf::new()).map_err(Error::CryptoError)?;
+        let group = config
+            .initial_kx_group()
+            .filter(|group| group.name().is_supported())
+            .ok_or(Error::CryptoError(
+                CryptoError::NoSupportedKeyExchangeGroups,
+            ))?;
+        let kx_buf = Buf::new();
+        let key_exchange = group.start_exchange(kx_buf).map_err(Error::CryptoError)?;
 
         // cipher_suites: 1.3 suites first, then non-PSK DTLS 1.2 suites.
         // The DTLS 1.2 fallback (`Client12::new_from_hybrid`) is
@@ -133,16 +140,25 @@ impl HybridClientHello {
 
         // 2. supported_groups (filtered by config)
         let start = ext_buf.len();
-        let groups = config.kx_groups().map(|g| g.name()).collect();
+        let groups: ArrayVec<NamedGroup, 5> = config.kx_groups().map(|g| g.name()).collect();
         let sg = SupportedGroupsExtension { groups };
         sg.serialize(&mut ext_buf);
         ext_entries.push((EXT_SUPPORTED_GROUPS, start, ext_buf.len()));
 
         // 3. key_share (ECDHE public key)
+        let pub_key = key_exchange.pub_key();
         let mut key_data = Buf::new();
-        let ks = key_exchange.write_public_keys(&mut key_data);
+        let pub_key_start = key_data.len();
+        key_data.extend_from_slice(pub_key);
+        let pub_key_end = key_data.len();
 
         let start = ext_buf.len();
+        let mut entries = ArrayVec::new();
+        entries.push(KeyShareEntry {
+            group: group.name(),
+            key_exchange_range: pub_key_start..pub_key_end,
+        });
+        let ks = KeyShareClientHello { entries };
         ks.serialize(&key_data, &mut ext_buf);
         ext_entries.push((EXT_KEY_SHARE, start, ext_buf.len()));
 
@@ -228,16 +244,11 @@ impl HybridClientHello {
         if advertised_hybrid {
             let groups = config
                 .kx_groups()
-                .filter(|group| group.supports_dtls12())
+                .filter(|group| group.name().is_supported())
                 .map(|group| group.name())
                 .collect();
             let supported = Dtls12SupportedGroups { groups };
-            if supported.groups.is_empty() {
-                self.extensions
-                    .retain(|ext| ext.extension_type != ExtensionType::SupportedGroups);
-            } else {
-                self.set_extension(EXT_SUPPORTED_GROUPS, |out| supported.serialize(out));
-            }
+            self.set_extension(EXT_SUPPORTED_GROUPS, |out| supported.serialize(out));
         }
     }
 
@@ -247,9 +258,14 @@ impl HybridClientHello {
     }
 
     /// Replace the public key share when HRR selects a different group.
-    pub fn set_key_share(&mut self, key_share: &KeyShareClientHello, public_keys: &[u8]) {
+    pub fn set_key_share(&mut self, group: NamedGroup, public_key: &[u8]) {
         self.set_extension(EXT_KEY_SHARE, |data| {
-            key_share.serialize(public_keys, data);
+            let mut entries = ArrayVec::new();
+            entries.push(KeyShareEntry {
+                group,
+                key_exchange_range: 0..public_key.len(),
+            });
+            KeyShareClientHello { entries }.serialize(public_key, data);
         });
     }
 
@@ -489,10 +505,7 @@ fn server_hello_version_inner(packet: &[u8]) -> Option<DetectedVersion> {
         | ((record_body[10] as usize) << 8)
         | (record_body[11] as usize);
     let body = record_body.get(12..12 + fragment_len)?;
-    server_hello_body_version(body)
-}
 
-fn server_hello_body_version(body: &[u8]) -> Option<DetectedVersion> {
     // ServerHello body:
     //   server_version(2) + random(32) + session_id_len(1) + session_id + ...
     if body.len() < 35 {

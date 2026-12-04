@@ -196,21 +196,28 @@ struct Entry {
 // Keep the classical flight on the existing inline path.
 #[allow(clippy::large_enum_variant)]
 enum SavedFlight {
-    Inline(ArrayVec<Entry, 12>),
+    Inline(ArrayVec<Entry, 12>, bool),
     Expanded(Vec<Entry>),
 }
 
 impl SavedFlight {
     fn push(&mut self, entry: Entry) {
+        if let Self::Inline(records, true) = self
+            && records.is_full()
+        {
+            let mut expanded = Vec::with_capacity(records.capacity() * 2);
+            expanded.extend(records.drain(..));
+            *self = Self::Expanded(expanded);
+        }
         match self {
-            Self::Inline(records) => records.push(entry),
+            Self::Inline(records, _) => records.push(entry),
             Self::Expanded(records) => records.push(entry),
         }
     }
 
     fn drain(&mut self, range: RangeFull) -> impl Iterator<Item = Entry> + '_ {
         let (inline, expanded) = match self {
-            Self::Inline(records) => (Some(records.drain(range)), None),
+            Self::Inline(records, _) => (Some(records.drain(range)), None),
             Self::Expanded(records) => (None, Some(records.drain(range))),
         };
         inline
@@ -221,27 +228,28 @@ impl SavedFlight {
 
     fn clear(&mut self) {
         match self {
-            Self::Inline(records) => records.clear(),
+            Self::Inline(records, _) => records.clear(),
             Self::Expanded(records) => records.clear(),
         }
     }
 
     fn restore_inline(&mut self) {
-        if matches!(self, Self::Expanded(_)) {
-            *self = Self::default();
+        match self {
+            Self::Inline(_, allow_expansion) => *allow_expansion = false,
+            Self::Expanded(_) => *self = Self::default(),
         }
     }
 
-    fn expand(&mut self) {
-        if let Self::Inline(records) = self {
-            *self = Self::Expanded(records.drain(..).collect());
+    fn allow_expansion(&mut self) {
+        if let Self::Inline(_, allow_expansion) = self {
+            *allow_expansion = true;
         }
     }
 }
 
 impl Default for SavedFlight {
     fn default() -> Self {
-        Self::Inline(ArrayVec::new())
+        Self::Inline(ArrayVec::new(), false)
     }
 }
 
@@ -250,7 +258,7 @@ impl Deref for SavedFlight {
 
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Inline(records) => records,
+            Self::Inline(records, _) => records,
             Self::Expanded(records) => records,
         }
     }
@@ -259,7 +267,7 @@ impl Deref for SavedFlight {
 impl DerefMut for SavedFlight {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
-            Self::Inline(records) => records,
+            Self::Inline(records, _) => records,
             Self::Expanded(records) => records,
         }
     }
@@ -382,8 +390,8 @@ impl Engine {
         }
     }
 
-    pub fn expand_hybrid_flight(&mut self) {
-        self.flight_saved_records.expand();
+    pub fn allow_hybrid_flight_expansion(&mut self) {
+        self.flight_saved_records.allow_expansion();
     }
 
     pub fn config(&self) -> &Config {

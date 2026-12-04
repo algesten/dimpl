@@ -289,13 +289,6 @@ pub trait SupportedKxGroup: CryptoSafe {
     /// Named group for this key exchange group.
     fn name(&self) -> NamedGroup;
 
-    /// Whether this group can be used for DTLS 1.2 ECDHE.
-    ///
-    /// KEM and hybrid groups defined only for DTLS 1.3 must return `false`.
-    fn supports_dtls12(&self) -> bool {
-        true
-    }
-
     /// Start a new key exchange, generating ephemeral keypair.
     /// The provided `buf` will be used to store the public key.
     fn start_exchange(&self, buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError>;
@@ -553,11 +546,10 @@ pub struct CryptoProvider {
     // =========================================================================
     // Shared components (used by both DTLS 1.2 and DTLS 1.3)
     // =========================================================================
-    /// Supported key exchange groups (P-256, P-384, X25519), in preference order.
+    /// Supported key exchange groups (P-256, P-384, X25519).
     ///
     /// Used for ECDHE key exchange in both DTLS versions. Providers can also
     /// include a hybrid key exchange group for DTLS 1.3.
-    /// DTLS 1.2 excludes groups whose `SupportedKxGroup::supports_dtls12` is false.
     pub kx_groups: &'static [&'static dyn SupportedKxGroup],
 
     /// Signature verification for certificates.

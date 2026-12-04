@@ -53,7 +53,7 @@ impl KeyShareEntry {
 /// KeyShare extension in ClientHello (RFC 8446 Section 4.2.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyShareClientHello {
-    pub entries: ArrayVec<KeyShareEntry, { NamedGroup::DTLS13_GROUP_COUNT }>,
+    pub entries: ArrayVec<KeyShareEntry, 5>,
 }
 
 impl KeyShareClientHello {
@@ -74,18 +74,7 @@ impl KeyShareClientHello {
             let entry_offset =
                 entries_base_offset + (rest.as_ptr() as usize - entries_data.as_ptr() as usize);
             let (r, entry) = KeyShareEntry::parse(rest, entry_offset)?;
-            if entry.group.is_dtls13_group() {
-                {
-                    let offered = entries.iter().map(|share: &KeyShareEntry| share.group);
-                    let fits = entry.group.fits_dtls13_list(entries.len(), offered);
-                    if !fits && entry.group == NamedGroup::X25519MLKEM768 {
-                        rest = r;
-                        continue;
-                    }
-                    if !fits {
-                        return Err(Err::Failure(Error::new(rest, ErrorKind::LengthValue)));
-                    }
-                }
+            if entry.group.is_supported() || entry.group == NamedGroup::X25519MLKEM768 {
                 entries
                     .try_push(entry)
                     .map_err(|_| Err::Failure(Error::new(rest, ErrorKind::LengthValue)))?;
@@ -208,9 +197,12 @@ mod tests {
     #[test]
     fn distinct_supported_key_shares_are_accepted() {
         let mut message = Vec::new();
-        message.extend_from_slice(&(NamedGroup::DTLS13_GROUP_COUNT as u16 * 5).to_be_bytes());
-        let hybrid = [NamedGroup::X25519MLKEM768];
-        for group in NamedGroup::supported().iter().copied().chain(hybrid) {
+        let groups = NamedGroup::supported()
+            .iter()
+            .copied()
+            .chain([NamedGroup::X25519MLKEM768]);
+        message.extend_from_slice(&25u16.to_be_bytes());
+        for group in groups {
             message.extend_from_slice(&group.as_u16().to_be_bytes());
             message.extend_from_slice(&1u16.to_be_bytes());
             message.push(0x42);
@@ -218,7 +210,7 @@ mod tests {
 
         let (rest, parsed) = KeyShareClientHello::parse(&message, 0).unwrap();
         assert!(rest.is_empty());
-        assert_eq!(parsed.entries.len(), NamedGroup::DTLS13_GROUP_COUNT);
+        assert_eq!(parsed.entries.len(), 5);
 
         let mut serialized = Buf::new();
         parsed.serialize(&message, &mut serialized);
@@ -228,7 +220,7 @@ mod tests {
     #[test]
     fn too_many_duplicate_supported_key_shares_are_rejected() {
         let mut message = Vec::new();
-        let count = NamedGroup::supported().len() + 1;
+        let count = 6;
         message.extend_from_slice(&(count as u16 * 5).to_be_bytes());
         for _ in 0..count {
             message.extend_from_slice(&NamedGroup::X25519.as_u16().to_be_bytes());

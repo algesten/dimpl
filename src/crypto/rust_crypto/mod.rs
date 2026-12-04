@@ -54,7 +54,7 @@ use super::CryptoProvider;
 /// This provider implements the cryptographic operations for DTLS 1.2 and DTLS 1.3
 /// using pure Rust crates from the RustCrypto organization.
 ///
-/// # Supported DTLS 1.2 Cipher Suites
+/// # Supported Cipher Suites
 ///
 /// - `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (0xC02B)
 /// - `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` (0xC02C)

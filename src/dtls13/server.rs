@@ -64,7 +64,6 @@ use crate::dtls13::message::SupportedVersionsServerHello;
 use crate::dtls13::message::UseSrtpExtension;
 use crate::dtls13::message::parse_cookie_extension;
 use crate::timer::Timeout;
-use crate::types::Dtls13NamedGroupVec;
 use crate::{Config, DtlsCertificate, Error, InternalError, Output};
 
 /// Magic random value indicating HelloRetryRequest (RFC 8446 Section 4.1.3).
@@ -547,7 +546,7 @@ impl State {
 
         // Pre-compute whether we also need a key_share group selection, so
         // we can piggyback it on a cookie HRR (avoiding two sequential HRRs).
-        let our_groups: Dtls13NamedGroupVec = server
+        let our_groups: ArrayVec<NamedGroup, 5> = server
             .engine
             .config()
             .kx_groups()
@@ -815,7 +814,7 @@ impl State {
 
         server.engine.flight_begin(2);
         if selected_group == NamedGroup::X25519MLKEM768 {
-            server.engine.expand_hybrid_flight();
+            server.engine.allow_hybrid_flight_expansion();
         }
 
         server

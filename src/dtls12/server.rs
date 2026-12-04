@@ -1259,7 +1259,7 @@ fn negotiate_named_group(
 ) -> Result<NamedGroup, Error> {
     let server_groups = config
         .kx_groups()
-        .filter(|g| g.supports_dtls12())
+        .filter(|g| g.name().is_supported())
         .map(|g| g.name());
     select_named_group(client_groups, server_groups).ok_or_else(|| {
         if client_groups.is_some() {

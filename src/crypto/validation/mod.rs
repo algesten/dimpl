@@ -32,8 +32,6 @@ impl CryptoProvider {
 
     /// Returns an iterator over validated key exchange groups supported by dimpl.
     ///
-    /// Only groups implemented by this provider are returned.
-    ///
     /// Only key exchange groups documented in lib.rs are returned:
     /// - X25519
     /// - P-256 (secp256r1)
@@ -41,9 +39,8 @@ impl CryptoProvider {
     /// - X25519MLKEM768 (DTLS 1.3 only)
     pub fn supported_kx_groups(&self) -> impl Iterator<Item = &'static dyn SupportedKxGroup> {
         self.kx_groups.iter().copied().filter(|kx| {
-            let group = kx.name();
             matches!(
-                group,
+                kx.name(),
                 NamedGroup::X25519
                     | NamedGroup::Secp256r1
                     | NamedGroup::Secp384r1
@@ -109,7 +106,7 @@ impl CryptoProvider {
         if self.has_ecdh() {
             let kx_count = self
                 .supported_kx_groups()
-                .filter(|kx| kx.supports_dtls12())
+                .filter(|kx| kx.name().is_supported())
                 .count();
             if kx_count == 0 {
                 return Err(provider_error(
@@ -380,7 +377,7 @@ impl CryptoProvider {
                     source: e,
                 })
             })?;
-            let (alice_secret, bob_secret) = if group == NamedGroup::X25519MLKEM768 {
+            if group == NamedGroup::X25519MLKEM768 {
                 let mut bob_pub = Buf::new();
                 let mut bob_secret = Buf::new();
                 kx.complete_exchange(alice.pub_key(), &mut bob_pub, &mut bob_secret)
@@ -399,36 +396,39 @@ impl CryptoProvider {
                     })
                 })?;
 
-                (alice_secret, bob_secret)
-            } else {
-                let bob = kx.start_exchange(Buf::new()).map_err(|e| {
-                    provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
-                        group,
-                        source: e,
-                    })
-                })?;
+                if alice_secret.as_ref() != bob_secret.as_ref() {
+                    return Err(provider_error(
+                        CryptoProviderValidationError::KeyExchangeMismatchedSharedSecret(group),
+                    ));
+                }
+                continue;
+            }
 
-                let alice_pub = alice.pub_key().to_vec();
-                let bob_pub = bob.pub_key().to_vec();
+            let bob = kx.start_exchange(Buf::new()).map_err(|e| {
+                provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
+                    group,
+                    source: e,
+                })
+            })?;
 
-                let mut alice_secret = Buf::new();
-                alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
-                    provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
-                        group,
-                        source: e,
-                    })
-                })?;
+            let alice_pub = alice.pub_key().to_vec();
+            let bob_pub = bob.pub_key().to_vec();
 
-                let mut bob_secret = Buf::new();
-                bob.complete(&alice_pub, &mut bob_secret).map_err(|e| {
-                    provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
-                        group,
-                        source: e,
-                    })
-                })?;
+            let mut alice_secret = Buf::new();
+            alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
+                provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                    group,
+                    source: e,
+                })
+            })?;
 
-                (alice_secret, bob_secret)
-            };
+            let mut bob_secret = Buf::new();
+            bob.complete(&alice_pub, &mut bob_secret).map_err(|e| {
+                provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                    group,
+                    source: e,
+                })
+            })?;
 
             if alice_secret.as_ref() != bob_secret.as_ref() {
                 return Err(provider_error(

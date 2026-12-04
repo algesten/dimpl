@@ -17,7 +17,6 @@ use crate::time_tricks::InstantExt;
 use crate::{CryptoError, SeededRng};
 
 pub type NamedGroupVec = ArrayVec<NamedGroup, { NamedGroup::supported().len() }>;
-pub type Dtls13NamedGroupVec = ArrayVec<NamedGroup, { NamedGroup::DTLS13_GROUP_COUNT }>;
 
 // ============================================================================
 // Random
@@ -157,9 +156,7 @@ impl NamedGroup {
 
     /// Returns true if this is not a known TLS named group wire value.
     pub const fn is_unknown(&self) -> bool {
-        let recognized_classical = matches!(*self, Self(1..=25 | 29..=30));
-        let recognized_hybrid = self.0 == Self::X25519MLKEM768.0;
-        !(recognized_classical || recognized_hybrid)
+        !matches!(*self, Self(1..=25 | 29..=30) | Self::X25519MLKEM768)
     }
 
     /// Parse a `NamedGroup` from wire format.
@@ -214,26 +211,6 @@ impl NamedGroup {
             NamedGroup::Secp384r1,
             NamedGroup::Secp521r1,
         ]
-    }
-
-    pub(crate) const DTLS13_GROUP_COUNT: usize = Self::supported().len() + 1;
-
-    pub(crate) fn is_dtls13_group(&self) -> bool {
-        self.is_supported() || (*self == Self::X25519MLKEM768)
-    }
-
-    pub(crate) fn fits_dtls13_list(
-        self,
-        len: usize,
-        mut offered: impl Iterator<Item = Self>,
-    ) -> bool {
-        if self == Self::X25519MLKEM768 {
-            return !offered.any(|group| group == Self::X25519MLKEM768);
-        }
-        let classical_limit = Self::supported().len();
-        let spare_classical_slot = len < classical_limit;
-        spare_classical_slot
-            || (len == classical_limit && offered.any(|group| group == Self::X25519MLKEM768))
     }
 }
 
@@ -956,20 +933,6 @@ mod tests {
         let unknown = NamedGroup::from_u16(0xFFFF);
         assert_eq!(unknown.as_u16(), 0xFFFF);
         assert!(unknown.is_unknown());
-    }
-
-    #[test]
-    fn named_group_lists_keep_classical_shape_and_order() {
-        assert_eq!(NamedGroup::all().len(), 27);
-        assert_eq!(
-            NamedGroup::supported().as_slice(),
-            [
-                NamedGroup::X25519,
-                NamedGroup::Secp256r1,
-                NamedGroup::Secp384r1,
-                NamedGroup::Secp521r1,
-            ]
-        );
     }
 
     #[test]

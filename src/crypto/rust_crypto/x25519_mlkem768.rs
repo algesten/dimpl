@@ -34,10 +34,6 @@ impl SupportedKxGroup for X25519MlKem768 {
         NamedGroup::X25519MLKEM768
     }
 
-    fn supports_dtls12(&self) -> bool {
-        false
-    }
-
     fn start_exchange(&self, mut buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
         let (decapsulation_key, encapsulation_key) = MlKem768::generate_keypair();
         let secret = EphemeralSecret::random();

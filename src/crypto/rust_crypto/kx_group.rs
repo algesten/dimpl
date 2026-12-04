@@ -180,10 +180,10 @@ impl SupportedKxGroup for P384 {
 }
 
 /// Static instances of supported key exchange groups.
+static KX_GROUP_X25519_MLKEM768: X25519MlKem768 = X25519MlKem768;
 static KX_GROUP_X25519: X25519Kx = X25519Kx;
 static KX_GROUP_P256: P256 = P256;
 static KX_GROUP_P384: P384 = P384;
-static KX_GROUP_X25519_MLKEM768: X25519MlKem768 = X25519MlKem768;
 
 /// All supported key exchange groups.
 pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
