@@ -937,6 +937,21 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "pqc"))]
+    fn named_group_lists_keep_classical_shape_and_order() {
+        assert_eq!(NamedGroup::all().len(), 27);
+        assert_eq!(
+            NamedGroup::supported().as_slice(),
+            [
+                NamedGroup::X25519,
+                NamedGroup::Secp256r1,
+                NamedGroup::Secp384r1,
+                NamedGroup::Secp521r1,
+            ]
+        );
+    }
+
+    #[test]
     fn named_group_debug_stays_enum_like() {
         assert_eq!(format!("{:?}", NamedGroup::Secp256r1), "Secp256r1");
         assert_eq!(format!("{:?}", NamedGroup::X25519), "X25519");

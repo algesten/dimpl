@@ -1125,6 +1125,27 @@ mod test {
     }
 
     #[test]
+    #[cfg(feature = "aws-lc-rs")]
+    fn classical_auto_client_keeps_single_datagram_probe() {
+        use crate::crypto::aws_lc_rs;
+
+        let config = Config::builder()
+            .with_crypto_provider(aws_lc_rs::default_provider())
+            .mtu(64)
+            .build()
+            .expect("classical configuration");
+        let cert = generate_self_signed_certificate().expect("certificate");
+        let now = Instant::now();
+        let mut dtls = Dtls::new_auto(Arc::new(config), cert, now);
+        dtls.set_active(true);
+        dtls.handle_timeout(now).expect("start handshake");
+
+        let mut buf = [0; 2048];
+        assert!(matches!(dtls.poll_output(&mut buf), Output::Packet(_)));
+        assert!(matches!(dtls.poll_output(&mut buf), Output::Timeout(_)));
+    }
+
+    #[test]
     fn test_auto_client_unknown_version_no_panic() {
         // Regression: handle_packet returning UnexpectedMessage for an
         // unrecognized server response must not leave inner as None,

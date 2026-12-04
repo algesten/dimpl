@@ -1567,6 +1567,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "pqc", feature = "rust-crypto"))]
+    fn rust_crypto_keeps_dtls12_group_preference_with_pqc() {
+        use crate::crypto::rust_crypto;
+
+        let config = Config::builder()
+            .with_crypto_provider(rust_crypto::default_provider())
+            .build()
+            .expect("RustCrypto configuration");
+        let client_groups = named_group_vec(&[NamedGroup::X25519, NamedGroup::Secp384r1]);
+        let selected = negotiate_named_group(&config, Some(&client_groups))
+            .expect("negotiate a DTLS 1.2 key exchange group");
+
+        assert_eq!(selected, NamedGroup::X25519);
+    }
+
+    #[test]
     fn select_named_group_respects_provider_capabilities() {
         let client = named_group_vec(&[NamedGroup::X25519, NamedGroup::Secp256r1]);
         let provider = [NamedGroup::Secp256r1];
