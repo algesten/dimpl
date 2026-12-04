@@ -458,10 +458,6 @@ impl State {
                 .map_err(Error::CryptoError)?
         };
 
-        if group == NamedGroup::X25519MLKEM768 {
-            client.engine.allow_hybrid_flight_expansion();
-        }
-
         // Build the key_share extension data into extension_data buffer
         client.extension_data.clear();
 

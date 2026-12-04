@@ -813,9 +813,6 @@ impl State {
         let client_session_id = SessionId::empty();
 
         server.engine.flight_begin(2);
-        if selected_group == NamedGroup::X25519MLKEM768 {
-            server.engine.allow_hybrid_flight_expansion();
-        }
 
         server
             .engine

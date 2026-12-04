@@ -1,5 +1,4 @@
 use std::mem;
-use std::ops::{Deref, DerefMut, RangeFull};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -133,7 +132,7 @@ pub struct Engine {
     datagram_sealed: bool,
 
     /// The records that have been sent in the current flight.
-    flight_saved_records: SavedFlight,
+    flight_saved_records: Vec<Entry>,
 
     timers: HandshakeTimers,
 
@@ -193,86 +192,6 @@ struct Entry {
     acked: bool,
 }
 
-// Keep the classical flight on the existing inline path.
-#[allow(clippy::large_enum_variant)]
-enum SavedFlight {
-    Inline(ArrayVec<Entry, 12>, bool),
-    Expanded(Vec<Entry>),
-}
-
-impl SavedFlight {
-    fn push(&mut self, entry: Entry) {
-        if let Self::Inline(records, true) = self
-            && records.is_full()
-        {
-            let mut expanded = Vec::with_capacity(records.capacity() * 2);
-            expanded.extend(records.drain(..));
-            *self = Self::Expanded(expanded);
-        }
-        match self {
-            Self::Inline(records, _) => records.push(entry),
-            Self::Expanded(records) => records.push(entry),
-        }
-    }
-
-    fn drain(&mut self, range: RangeFull) -> impl Iterator<Item = Entry> + '_ {
-        let (inline, expanded) = match self {
-            Self::Inline(records, _) => (Some(records.drain(range)), None),
-            Self::Expanded(records) => (None, Some(records.drain(range))),
-        };
-        inline
-            .into_iter()
-            .flatten()
-            .chain(expanded.into_iter().flatten())
-    }
-
-    fn clear(&mut self) {
-        match self {
-            Self::Inline(records, _) => records.clear(),
-            Self::Expanded(records) => records.clear(),
-        }
-    }
-
-    fn restore_inline(&mut self) {
-        match self {
-            Self::Inline(_, allow_expansion) => *allow_expansion = false,
-            Self::Expanded(_) => *self = Self::default(),
-        }
-    }
-
-    fn allow_expansion(&mut self) {
-        if let Self::Inline(_, allow_expansion) = self {
-            *allow_expansion = true;
-        }
-    }
-}
-
-impl Default for SavedFlight {
-    fn default() -> Self {
-        Self::Inline(ArrayVec::new(), false)
-    }
-}
-
-impl Deref for SavedFlight {
-    type Target = [Entry];
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Inline(records, _) => records,
-            Self::Expanded(records) => records,
-        }
-    }
-}
-
-impl DerefMut for SavedFlight {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            Self::Inline(records, _) => records,
-            Self::Expanded(records) => records,
-        }
-    }
-}
-
 enum PollOutput<'a> {
     Data(&'a [u8]),
     BufferTooSmall { needed: usize },
@@ -326,7 +245,7 @@ impl Engine {
             received_record_numbers: ArrayVec::new(),
             handshake_ack_deadline: None,
             datagram_sealed: false,
-            flight_saved_records: SavedFlight::default(),
+            flight_saved_records: Vec::new(),
             timers,
             release_app_data: false,
             exporter_master_secret: None,
@@ -388,10 +307,6 @@ impl Engine {
         if self.sequence_epoch_0.sequence_number < MAX_SEQUENCE_NUMBER {
             self.sequence_epoch_0.sequence_number += 1;
         }
-    }
-
-    pub fn allow_hybrid_flight_expansion(&mut self) {
-        self.flight_saved_records.allow_expansion();
     }
 
     pub fn config(&self) -> &Config {
@@ -785,7 +700,6 @@ impl Engine {
         debug!("Begin flight {}", flight_no);
         self.timers.begin_flight(&mut self.rng);
         self.flight_clear_resends();
-        self.flight_saved_records.restore_inline();
     }
 
     pub fn flight_stop_resend_timers(&mut self) {
@@ -819,7 +733,7 @@ impl Engine {
         // which causes duplicate handshake fragments at the receiver.
         self.seal_current_datagram();
 
-        for entry in records.iter_mut() {
+        for entry in &mut records {
             // Selective retransmission: skip records that have been ACKed
             if entry.acked {
                 continue;
@@ -1531,7 +1445,7 @@ impl Engine {
             );
 
             // Mark matching flight entries as acknowledged
-            for entry in self.flight_saved_records.iter_mut() {
+            for entry in &mut self.flight_saved_records {
                 if entry.epoch as u64 == ack_epoch && entry.was_sent_as(ack_seq) {
                     entry.acked = true;
                 }
