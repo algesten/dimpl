@@ -185,7 +185,7 @@ static KX_GROUP_P256: P256 = P256;
 static KX_GROUP_P384: P384 = P384;
 static KX_GROUP_X25519_MLKEM768: X25519MlKem768 = X25519MlKem768;
 
-/// Supported groups in preference order with post-quantum key exchange enabled.
+/// All supported key exchange groups.
 pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     &KX_GROUP_X25519_MLKEM768,
     &KX_GROUP_X25519,

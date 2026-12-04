@@ -108,7 +108,7 @@ pub struct Client {
     /// Whether we need to respond with our own KeyUpdate
     pending_key_update_response: bool,
 
-    /// Active key exchanges for the offered shares.
+    /// Active key exchange for the offered share.
     active_key_exchange: Option<ClientKeyShares>,
 
     /// Whether we received a HelloRetryRequest
@@ -427,7 +427,7 @@ impl State {
         let flight_no = if client.hello_retry { 3 } else { 1 };
         client.engine.flight_begin(flight_no);
 
-        // Generate key exchange for the first supported group (or HRR-selected group).
+        // Generate a key share for the initial offer or the group requested by HRR.
         let key_exchanges = if let Some(key_exchanges) = client.active_key_exchange.take() {
             key_exchanges
         } else {

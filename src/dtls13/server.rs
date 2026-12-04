@@ -558,7 +558,7 @@ impl State {
         // as the cookie, if one is needed.
         let hybrid = NamedGroup::X25519MLKEM768;
         let prefer_hybrid = our_groups.contains(&hybrid) && client_groups.contains(&hybrid);
-        // Select key exchange: find first client key_share with a group we support
+        // Otherwise use the first client share for a group we support.
         let matching_entry = key_shares.iter().find(|entry| {
             if prefer_hybrid {
                 entry.group == hybrid

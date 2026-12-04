@@ -1,6 +1,6 @@
 //! X25519MLKEM768: ML-KEM key material precedes X25519 in shares and secrets.
 //!
-//! Wire format: <https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/>.
+//! Wire format: <https://www.rfc-editor.org/rfc/rfc10024.html#section-4>.
 
 use std::fmt;
 

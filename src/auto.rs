@@ -11,9 +11,9 @@
 /// responds, the caller inspects the reply with `server_hello_version`
 /// and forks into the appropriate handshake path.
 ///
-/// A PQC-capable client sends a classical share in its initial ClientHello.
-/// It advertises X25519MLKEM768 in supported_groups so the server can request
-/// it in a HelloRetryRequest. The retry identifies DTLS 1.3 before the larger
+/// The initial ClientHello carries a classical share. When the configured
+/// groups include X25519MLKEM768, the client advertises it in `supported_groups`
+/// so the server can request it in a HelloRetryRequest. The retry identifies DTLS 1.3 before the larger
 /// key shares are exchanged, so the versioned engine handles their
 /// fragmentation and auto-sense only handles a single-record probe. Some
 /// embedded peers reject fragmented initial ClientHellos by default. See
@@ -101,7 +101,7 @@ impl HybridClientHello {
         let mut rng = SeededRng::new(config.rng_seed(), config.crypto_provider().secure_random);
         let random = Random::new(&mut rng)?;
 
-        // Start key exchange with the first supported group (filtered).
+        // Start a classical key exchange for the initial probe.
         let key_exchange =
             ClientKeyShares::new_auto(config, Buf::new()).map_err(Error::CryptoError)?;
 

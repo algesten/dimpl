@@ -1,4 +1,6 @@
 //! X25519MLKEM768 with AWS-LC key agreement and encapsulation.
+//!
+//! Wire format: <https://www.rfc-editor.org/rfc/rfc10024.html#section-4>.
 
 use std::fmt;
 

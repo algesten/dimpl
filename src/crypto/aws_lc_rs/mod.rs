@@ -69,10 +69,10 @@ use super::CryptoProvider;
 
 /// Get the default aws-lc-rs based crypto provider.
 ///
-/// This provider implements all cryptographic operations required for DTLS 1.2
+/// This provider implements the cryptographic operations for DTLS 1.2 and DTLS 1.3
 /// using the aws-lc-rs library (AWS's cryptographic library based on BoringSSL/AWS-LC).
 ///
-/// # Supported Cipher Suites
+/// # Supported DTLS 1.2 Cipher Suites
 ///
 /// - `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (0xC02B)
 /// - `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` (0xC02C)
@@ -81,9 +81,9 @@ use super::CryptoProvider;
 /// # Supported Key Exchange Groups
 ///
 /// - `x25519` (X25519 / Curve25519)
-/// - `X25519MLKEM768` (DTLS 1.3 only)
 /// - `secp256r1` (P-256, NIST Curve)
 /// - `secp384r1` (P-384, NIST Curve)
+/// - `X25519MLKEM768` (DTLS 1.3 only)
 ///
 /// # Supported Signature Algorithms
 ///
