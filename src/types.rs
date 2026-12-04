@@ -173,6 +173,7 @@ impl NamedGroup {
     pub(crate) fn is_supported_for(&self, version: ProtocolVersion) -> bool {
         match version {
             ProtocolVersion::DTLS1_2 => self.is_supported(),
+            // X25519MLKEM768 is only defined for DTLS 1.3.
             ProtocolVersion::DTLS1_3 => self.is_supported() || *self == Self::X25519MLKEM768,
             _ => false,
         }
