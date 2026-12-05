@@ -368,8 +368,7 @@ fn dtls13_overlapping_fragments_reassembled_successfully() {
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    // Small MTU forces ClientHello into multiple fragments while keeping
-    // the server's response flight within the flight_saved_records capacity.
+    // Small MTU forces ClientHello into multiple fragments.
     let config = dtls13_config_with_mtu(150);
 
     let mut now = Instant::now();
@@ -540,18 +539,13 @@ fn dtls13_handshake_flight_over_12_records() {
     let mut client_connected = false;
     let mut server_connected = false;
 
+    let mut to_client = Vec::new();
     for _ in 0..200 {
-        client.handle_timeout(now).expect("client timeout");
-        server.handle_timeout(now).expect("server timeout");
-
-        let client_out = drain_outputs(&mut client);
-        let server_out = drain_outputs(&mut server);
-
+        let client_out = advance_fragmented_handshake(&mut client, now, to_client);
         client_connected |= client_out.connected;
+        let server_out = advance_fragmented_handshake(&mut server, now, client_out.packets);
         server_connected |= server_out.connected;
-
-        deliver_packets(&client_out.packets, &mut server);
-        deliver_packets(&server_out.packets, &mut client);
+        to_client = server_out.packets;
 
         if client_connected && server_connected {
             break;
@@ -562,4 +556,20 @@ fn dtls13_handshake_flight_over_12_records() {
 
     assert!(client_connected, "Client should connect with MTU 96");
     assert!(server_connected, "Server should connect with MTU 96");
+}
+
+fn advance_fragmented_handshake(
+    ep: &mut Dtls,
+    now: Instant,
+    packets: Vec<Vec<u8>>,
+) -> DrainedOutputs {
+    ep.handle_timeout(now).expect("handshake timeout");
+    let mut output = drain_outputs(ep);
+    for packet in packets {
+        ep.handle_packet(&packet).expect("deliver handshake packet");
+        let drained = drain_outputs(ep);
+        output.connected |= drained.connected;
+        output.packets.extend(drained.packets);
+    }
+    output
 }
