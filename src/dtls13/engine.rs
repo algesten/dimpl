@@ -132,7 +132,7 @@ pub struct Engine {
     datagram_sealed: bool,
 
     /// The records that have been sent in the current flight.
-    flight_saved_records: ArrayVec<Entry, 12>,
+    flight_saved_records: Vec<Entry>,
 
     timers: HandshakeTimers,
 
@@ -245,7 +245,7 @@ impl Engine {
             received_record_numbers: ArrayVec::new(),
             handshake_ack_deadline: None,
             datagram_sealed: false,
-            flight_saved_records: ArrayVec::new(),
+            flight_saved_records: Vec::new(),
             timers,
             release_app_data: false,
             exporter_master_secret: None,

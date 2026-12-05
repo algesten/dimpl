@@ -508,3 +508,58 @@ fn dtls13_overlapping_fragments_reassembled_successfully() {
         "Server should reassemble overlapping fragments and complete the handshake"
     );
 }
+
+#[test]
+fn dtls13_handshake_flight_over_12_records() {
+    use dimpl::certificate::generate_self_signed_certificate;
+
+    let _ = env_logger::try_init();
+
+    let client_cert = generate_self_signed_certificate().expect("gen client cert");
+    let server_cert = generate_self_signed_certificate().expect("gen server cert");
+
+    // At MTU 96 the server's flight needs more than 12 records. Larger queues so
+    // the flight fits; with the defaults this returns TransmitQueueFull instead.
+    let config = Arc::new(
+        Config::builder()
+            .mtu(96)
+            .max_queue_tx(64)
+            .max_queue_rx(64)
+            .build()
+            .expect("Failed to build DTLS 1.3 config"),
+    );
+
+    let mut now = Instant::now();
+
+    let mut client = Dtls::new_13(Arc::clone(&config), client_cert, now);
+    client.set_active(true);
+
+    let mut server = Dtls::new_13(config, server_cert, now);
+    server.set_active(false);
+
+    let mut client_connected = false;
+    let mut server_connected = false;
+
+    for _ in 0..200 {
+        client.handle_timeout(now).expect("client timeout");
+        server.handle_timeout(now).expect("server timeout");
+
+        let client_out = drain_outputs(&mut client);
+        let server_out = drain_outputs(&mut server);
+
+        client_connected |= client_out.connected;
+        server_connected |= server_out.connected;
+
+        deliver_packets(&client_out.packets, &mut server);
+        deliver_packets(&server_out.packets, &mut client);
+
+        if client_connected && server_connected {
+            break;
+        }
+
+        now += Duration::from_millis(10);
+    }
+
+    assert!(client_connected, "Client should connect with MTU 96");
+    assert!(server_connected, "Server should connect with MTU 96");
+}
