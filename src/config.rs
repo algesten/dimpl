@@ -76,7 +76,7 @@ pub struct Config {
     aead_encryption_limit: u64,
     dtls12_cipher_suites: Option<Vec<Dtls12CipherSuite>>,
     dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
-    kx_groups: Option<Vec<NamedGroup>>,
+    kx_groups: Vec<&'static dyn SupportedKxGroup>,
     srtp_profiles: Option<Vec<SrtpProfile>>,
     psk: Option<Psk>,
 }
@@ -296,17 +296,9 @@ impl Config {
 
     /// Allowed key exchange groups, filtered by the config's allow-list.
     ///
-    /// Returns all provider-supported key exchange groups when no filter
-    /// is set. When a filter is set via the builder's `kx_groups` method,
-    /// only groups in both the provider and the filter are returned.
+    /// Groups follow the explicit builder order, or provider order by default.
     pub fn kx_groups(&self) -> impl Iterator<Item = &'static dyn SupportedKxGroup> + '_ {
-        let filter = self.kx_groups.as_ref();
-        self.crypto_provider
-            .supported_kx_groups()
-            .filter(move |kx| match filter {
-                Some(list) => list.contains(&kx.name()),
-                None => true,
-            })
+        self.kx_groups.iter().copied()
     }
 
     pub(crate) fn initial_kx_group(&self) -> Option<&'static dyn SupportedKxGroup> {
@@ -534,7 +526,14 @@ impl ConfigBuilder {
     /// Only groups present in both this list and the provider will be
     /// used. Order determines preference (first = most preferred).
     ///
-    /// By default all provider-supported key exchange groups are used.
+    /// By default all provider-supported groups are used in provider order.
+    /// Clients advertise groups in this order. A DTLS 1.3 client can send a
+    /// smaller classical share first while advertising a preferred hybrid group.
+    /// DTLS 1.2 servers select their first mutually supported classical group.
+    /// DTLS 1.3 servers first select their most preferred mutually supported
+    /// post-quantum group and request its share if needed. If none is shared,
+    /// they accept the first usable classical share in client order, or request
+    /// their first mutually supported classical group when no share is usable.
     pub fn kx_groups(mut self, groups: &[NamedGroup]) -> Self {
         self.kx_groups = Some(groups.to_vec());
         self
@@ -667,33 +666,21 @@ impl ConfigBuilder {
 
         // Validate kx_groups filter: each enabled version needs compatible groups
         // (plain-PSK-only DTLS 1.2 configs don't need key exchange groups)
-        let filtered_kx = |kx: &&'static dyn SupportedKxGroup| -> bool {
-            match &self.kx_groups {
-                Some(list) => list.contains(&kx.name()),
-                None => true,
-            }
-        };
-        if dtls12_needs_kx {
-            let dtls12_kx_count = crypto_provider
-                .supported_kx_groups()
-                .filter(|kx| kx.name().is_supported() && filtered_kx(kx))
-                .count();
-            if dtls12_kx_count == 0 {
-                return Err(Error::ConfigError(
-                    ConfigError::NoDtls12KeyExchangeGroupsAfterFiltering,
-                ));
-            }
+        let mut kx_groups: Vec<_> = crypto_provider.supported_kx_groups().collect();
+        if let Some(names) = &self.kx_groups {
+            kx_groups.retain(|group| names.contains(&group.name()));
+            kx_groups.sort_by_key(|group| names.iter().position(|name| *name == group.name()));
         }
-        if dtls13_needs_kx {
-            let kx_count = crypto_provider
-                .supported_kx_groups()
-                .filter(filtered_kx)
-                .count();
-            if kx_count == 0 {
-                return Err(Error::ConfigError(
-                    ConfigError::NoDtls13KeyExchangeGroupsAfterFiltering,
-                ));
-            }
+        let has_dtls12_group = kx_groups.iter().any(|group| group.name().is_supported());
+        if dtls12_needs_kx && !has_dtls12_group {
+            return Err(Error::ConfigError(
+                ConfigError::NoDtls12KeyExchangeGroupsAfterFiltering,
+            ));
+        }
+        if dtls13_needs_kx && kx_groups.is_empty() {
+            return Err(Error::ConfigError(
+                ConfigError::NoDtls13KeyExchangeGroupsAfterFiltering,
+            ));
         }
 
         Ok(Config {
@@ -710,7 +697,7 @@ impl ConfigBuilder {
             aead_encryption_limit: self.aead_encryption_limit,
             dtls12_cipher_suites: self.dtls12_cipher_suites,
             dtls13_cipher_suites: self.dtls13_cipher_suites,
-            kx_groups: self.kx_groups,
+            kx_groups,
             srtp_profiles: self.srtp_profiles,
             psk: self.psk,
         })
@@ -936,13 +923,17 @@ mod tests {
     }
 
     #[test]
-    fn filter_kx_groups() {
+    fn filter_kx_groups_in_configured_order() {
         let config = Config::builder()
-            .kx_groups(&[NamedGroup::Secp256r1])
+            .kx_groups(&[
+                NamedGroup::Secp384r1,
+                NamedGroup::X25519,
+                NamedGroup::Secp384r1,
+            ])
             .build()
             .expect("should accept single kx group");
         let groups: Vec<_> = config.kx_groups().map(|g| g.name()).collect();
-        assert_eq!(groups, &[NamedGroup::Secp256r1]);
+        assert_eq!(groups, &[NamedGroup::Secp384r1, NamedGroup::X25519]);
     }
 
     #[test]

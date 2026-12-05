@@ -46,7 +46,12 @@ Four constructors control which DTLS version is used:
 - **Key exchange**: ECDHE (P‑256/P‑384), X25519
 - **Post-quantum key exchange**: Both built-in providers support X25519MLKEM768 for DTLS 1.3.
   Clients send a classical first share and offer the hybrid group for HelloRetryRequest.
-  Servers prefer the hybrid group when both peers support it. Certificate signatures remain ECDSA.
+  Servers first look for a mutually supported post-quantum group in server preference order.
+  They use its share immediately when present or request it even if a classical share is ready.
+  With no shared post-quantum group, servers accept the first usable classical share in client
+  order, requesting their first shared classical group only if needed. An explicit
+  `ConfigBuilder::kx_groups` list sets preference order within these rules; omitting the
+  hybrid group disables it. Certificate signatures remain ECDSA.
 - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384
 - **DTLS‑SRTP**: Exports keying material for `SRTP_AEAD_AES_256_GCM`,
   `SRTP_AEAD_AES_128_GCM`, and `SRTP_AES128_CM_SHA1_80` ([RFC 5764], [RFC 7714]).

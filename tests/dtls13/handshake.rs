@@ -245,6 +245,7 @@ mod pqc {
             Arc::new(
                 Config::builder()
                     .with_crypto_provider(provider.clone())
+                    .kx_groups(&[NamedGroup::X25519, NamedGroup::X25519MLKEM768])
                     .use_server_cookie(cookie)
                     .build()
                     .expect("hybrid config"),

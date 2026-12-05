@@ -552,28 +552,30 @@ impl State {
             .kx_groups()
             .map(|g| g.name())
             .collect();
-        // A shared hybrid group takes priority even when the initial ClientHello
-        // only carries a classical share. Ask for the hybrid share in the same HRR
-        // as the cookie, if one is needed.
-        let hybrid = NamedGroup::X25519MLKEM768;
-        let prefer_hybrid = our_groups.contains(&hybrid) && client_groups.contains(&hybrid);
-        // Otherwise use the first client share for a group we support.
-        let matching_entry = key_shares.iter().find(|entry| {
-            if prefer_hybrid {
-                entry.group == hybrid
-            } else {
-                our_groups.contains(&entry.group)
-            }
-        });
-        let hrr_group = if matching_entry.is_some() {
-            None
-        } else if prefer_hybrid {
-            Some(hybrid)
+        // First pass: rank mutually supported PQ groups in server order.
+        // Select from supported_groups even when the share still needs a retry.
+        let preferred_pq = our_groups
+            .iter()
+            .copied()
+            .find(|group| *group == NamedGroup::X25519MLKEM768 && client_groups.contains(group));
+        let (matching_entry, hrr_group) = if let Some(group) = preferred_pq {
+            let entry = key_shares.iter().find(|entry| entry.group == group);
+            (entry, entry.is_none().then_some(group))
         } else {
-            our_groups
+            // Classical pass: accept a usable client share before requesting
+            // the server's preferred common group in a retry.
+            let entry = key_shares
                 .iter()
-                .find(|group| client_groups.contains(group))
-                .copied()
+                .find(|entry| entry.group.is_supported() && our_groups.contains(&entry.group));
+            let retry = if entry.is_none() {
+                our_groups
+                    .iter()
+                    .copied()
+                    .find(|group| group.is_supported() && client_groups.contains(group))
+            } else {
+                None
+            };
+            (entry, retry)
         };
 
         if need_cookie {
