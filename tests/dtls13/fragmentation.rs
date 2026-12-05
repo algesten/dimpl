@@ -368,8 +368,7 @@ fn dtls13_overlapping_fragments_reassembled_successfully() {
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    // Small MTU forces ClientHello into multiple fragments while keeping
-    // the server's response flight within the flight_saved_records capacity.
+    // Small MTU forces ClientHello into multiple fragments.
     let config = dtls13_config_with_mtu(150);
 
     let mut now = Instant::now();
@@ -507,4 +506,70 @@ fn dtls13_overlapping_fragments_reassembled_successfully() {
         server_connected,
         "Server should reassemble overlapping fragments and complete the handshake"
     );
+}
+
+#[test]
+fn dtls13_handshake_flight_over_12_records() {
+    use dimpl::certificate::generate_self_signed_certificate;
+
+    let _ = env_logger::try_init();
+
+    let client_cert = generate_self_signed_certificate().expect("gen client cert");
+    let server_cert = generate_self_signed_certificate().expect("gen server cert");
+
+    // At MTU 96 the server's flight needs more than 12 records. Larger queues so
+    // the flight fits; with the defaults this returns TransmitQueueFull instead.
+    let config = Arc::new(
+        Config::builder()
+            .mtu(96)
+            .max_queue_tx(64)
+            .max_queue_rx(64)
+            .build()
+            .expect("Failed to build DTLS 1.3 config"),
+    );
+
+    let mut now = Instant::now();
+
+    let mut client = Dtls::new_13(Arc::clone(&config), client_cert, now);
+    client.set_active(true);
+
+    let mut server = Dtls::new_13(config, server_cert, now);
+    server.set_active(false);
+
+    let mut client_connected = false;
+    let mut server_connected = false;
+
+    let mut to_client = Vec::new();
+    for _ in 0..200 {
+        let client_out = advance_fragmented_handshake(&mut client, now, to_client);
+        client_connected |= client_out.connected;
+        let server_out = advance_fragmented_handshake(&mut server, now, client_out.packets);
+        server_connected |= server_out.connected;
+        to_client = server_out.packets;
+
+        if client_connected && server_connected {
+            break;
+        }
+
+        now += Duration::from_millis(10);
+    }
+
+    assert!(client_connected, "Client should connect with MTU 96");
+    assert!(server_connected, "Server should connect with MTU 96");
+}
+
+fn advance_fragmented_handshake(
+    ep: &mut Dtls,
+    now: Instant,
+    packets: Vec<Vec<u8>>,
+) -> DrainedOutputs {
+    ep.handle_timeout(now).expect("handshake timeout");
+    let mut output = drain_outputs(ep);
+    for packet in packets {
+        ep.handle_packet(&packet).expect("deliver handshake packet");
+        let drained = drain_outputs(ep);
+        output.connected |= drained.connected;
+        output.packets.extend(drained.packets);
+    }
+    output
 }
