@@ -152,7 +152,9 @@ use crate::CryptoError;
 use crate::buffer::{Buf, TmpBuf};
 use crate::crypto::{Aad, Nonce};
 use crate::dtls12::message::Dtls12CipherSuite;
-use crate::types::{Dtls13CipherSuite, HashAlgorithm, NamedGroup, SignatureAlgorithm};
+use crate::types::{
+    Dtls13CipherSuite, HashAlgorithm, NamedGroup, SignatureAlgorithm, SignatureScheme,
+};
 
 /// OID for the P-256 elliptic curve (secp256r1 / prime256v1).
 #[cfg(feature = "_crypto-common")]
@@ -407,6 +409,44 @@ pub fn cert_named_group(cert_der: &[u8]) -> Result<NamedGroup, CertificateError>
 pub trait KeyProvider: CryptoSafe {
     /// Parse and load a private key from DER/PEM bytes.
     fn load_private_key(&self, key_der: &[u8]) -> Result<Box<dyn SigningKey>, CryptoError>;
+
+    /// Generate a new private key that signs with `scheme`.
+    ///
+    /// [`load_private_key`](Self::load_private_key) loads the returned private
+    /// key. The default reports every scheme as unsupported, for providers that
+    /// only load keys the caller supplies.
+    fn generate_signing_key(
+        &self,
+        scheme: SignatureScheme,
+    ) -> Result<GeneratedSigningKey, CryptoError> {
+        Err(CryptoError::UnsupportedSigningKeyScheme(scheme))
+    }
+}
+
+/// A key pair made by [`KeyProvider::generate_signing_key`].
+///
+/// The private key is zeroed when this is dropped.
+#[derive(Clone)]
+pub struct GeneratedSigningKey {
+    /// The private key, PKCS#8 DER.
+    pub private_key: Vec<u8>,
+    /// The public key. For ECDSA, the uncompressed SEC1 point.
+    pub public_key: Vec<u8>,
+}
+
+impl Debug for GeneratedSigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratedSigningKey")
+            .field("public_key", &self.public_key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for GeneratedSigningKey {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.private_key.zeroize();
+    }
 }
 
 /// Secure random number generator.
