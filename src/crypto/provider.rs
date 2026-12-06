@@ -705,7 +705,7 @@ mod tests {
     fn certificate(scheme: SignatureScheme) -> Vec<u8> {
         // unwrap: is ok because these tests only run with the rcgen feature and a provider
         let provider = CryptoProvider::resolve_default().unwrap();
-        crate::certificate::generate(&provider, scheme)
+        crate::certificate::generate_self_signed_certificate_with(&provider, scheme)
             .expect("generate certificate")
             .certificate
     }

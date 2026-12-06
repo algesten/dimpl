@@ -42,7 +42,7 @@ impl std::error::Error for CertificateError {}
 
 pub use crate::DtlsCertificate;
 
-/// Generate a self-signed ECDSA P-256 certificate for DTLS
+/// Generate a self-signed ECDSA P-256/SHA-256 certificate for DTLS
 ///
 /// Uses the provider [`Config::builder()`](crate::Config::builder) would: the installed
 /// default, else the one compiled in by the `aws-lc-rs` or `rust-crypto` feature. Fails
@@ -51,23 +51,24 @@ pub use crate::DtlsCertificate;
 /// This function requires the `rcgen` feature to be enabled.
 pub fn generate_self_signed_certificate() -> Result<DtlsCertificate, CertificateError> {
     let provider = CryptoProvider::resolve_default().ok_or(CertificateError::GenerationFailed)?;
-    generate_self_signed_certificate_with(&provider)
+    generate_self_signed_certificate_with(&provider, SignatureScheme::ECDSA_SECP256R1_SHA256)
 }
 
-/// Generate a self-signed ECDSA P-256 certificate for DTLS with a given crypto provider
+/// Generate a self-signed certificate for DTLS with a given crypto provider and signature scheme
 ///
 /// The provider generates the key, draws the serial number and signs the certificate. The
 /// certificate is valid for a year, with the subject `CN=DTLS Peer, O=DTLS`.
 ///
+/// The scheme is that of the certificate's key, for its own signature and for the handshake
+/// signatures made with it. It is independent of the key exchange groups. Supported:
+///
+/// * [`SignatureScheme::ECDSA_SECP256R1_SHA256`], which WebRTC endpoints expect
+/// * [`SignatureScheme::ECDSA_SECP384R1_SHA384`]
+///
+/// Fails if the provider cannot generate a key for the scheme.
+///
 /// This function requires the `rcgen` feature to be enabled.
 pub fn generate_self_signed_certificate_with(
-    provider: &CryptoProvider,
-) -> Result<DtlsCertificate, CertificateError> {
-    generate(provider, SignatureScheme::ECDSA_SECP256R1_SHA256)
-}
-
-/// A self-signed certificate whose key signs with `scheme`.
-pub(crate) fn generate(
     provider: &CryptoProvider,
     scheme: SignatureScheme,
 ) -> Result<DtlsCertificate, CertificateError> {
