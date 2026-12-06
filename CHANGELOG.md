@@ -3,6 +3,8 @@
   * Generate signing keys with `KeyProvider::generate_signing_key` #225
   * Make self-signed certificates with the crypto provider; `rcgen` no longer enables aws-lc-rs (breaking) #225
   * Choose P-256 or P-384 for self-signed certificates #225
+  * Report an unsupported scheme as `CertificateError::UnsupportedScheme`; `CertificateError` is non-exhaustive (breaking) #225
+  * Self-signed certificates are valid from a day before they are made #225
   * Fix DTLS 1.3 panic when a handshake flight needs more than 12 records #224
   * Add X25519MLKEM768 key exchange for DTLS 1.3 #221
   * Return `BufferTooSmall` for `PeerCert` when the poll buffer is too small #218

@@ -5,9 +5,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dimpl::CryptoError;
 use dimpl::certificate::{CertificateError, generate_self_signed_certificate_with};
 use dimpl::crypto::{Buf, SignatureScheme, cert_named_group};
 use dimpl::crypto::{CryptoProvider, HashAlgorithm, NamedGroup, SignatureAlgorithm};
+use dimpl::crypto::{KeyProvider, SigningKey};
 use dimpl::{Config, Dtls, DtlsCertificate, Output};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
@@ -57,6 +59,24 @@ fn generated_certificates_reload_and_verify() {
                 !serial.is_empty() && serial.len() <= 16,
                 "{context}: serial {serial:?}"
             );
+            // valid from a day before it was made, until a year after
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after 1970")
+                .as_secs() as i64;
+            let validity = parsed.validity();
+            let day = 24 * 60 * 60;
+            let from = now - validity.not_before.timestamp();
+            let until = validity.not_after.timestamp() - now;
+            assert!(
+                (day - 60..=day + 60).contains(&from),
+                "{context}: from {from}"
+            );
+            assert!(
+                (365 * day - 60..=365 * day + 60).contains(&until),
+                "{context}: until {until}"
+            );
+
             let tbs = parsed.tbs_certificate.as_ref();
             let self_signature = &parsed.signature_value.data;
 
@@ -141,7 +161,32 @@ fn unsupported_scheme_fails() {
         assert_eq!(
             generate_self_signed_certificate_with(&provider, SignatureScheme::ED25519)
                 .expect_err(name),
-            CertificateError::GenerationFailed
+            CertificateError::UnsupportedScheme(SignatureScheme::ED25519)
+        );
+    }
+}
+
+/// A key provider that only loads keys, so it keeps the default `generate_signing_key`.
+#[derive(Debug)]
+struct LoadOnly;
+
+impl KeyProvider for LoadOnly {
+    fn load_private_key(&self, _key_der: &[u8]) -> Result<Box<dyn SigningKey>, CryptoError> {
+        unreachable!("generation fails before any key is loaded")
+    }
+}
+
+#[test]
+fn provider_without_key_generation_reports_the_scheme() {
+    for (name, provider) in providers() {
+        let provider = CryptoProvider {
+            key_provider: &LoadOnly,
+            ..provider
+        };
+        let scheme = SignatureScheme::ECDSA_SECP256R1_SHA256;
+        assert_eq!(
+            generate_self_signed_certificate_with(&provider, scheme).expect_err(name),
+            CertificateError::UnsupportedScheme(scheme)
         );
     }
 }

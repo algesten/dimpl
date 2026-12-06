@@ -13,12 +13,14 @@ use rcgen::{PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384};
 use rcgen::{PublicKeyData, SignatureAlgorithm};
 use time::{Duration, OffsetDateTime};
 
+use crate::CryptoError;
 use crate::buffer::Buf;
 use crate::crypto::{CryptoProvider, SigningKey};
 use crate::types::{HashAlgorithm, SignatureScheme};
 
 /// Certificate utility error types
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CertificateError {
     /// Invalid certificate format
     InvalidFormat,
@@ -26,6 +28,8 @@ pub enum CertificateError {
     FingerprintMismatch,
     /// Certificate generation failed
     GenerationFailed,
+    /// The generator or the crypto provider cannot make a certificate with this signature scheme
+    UnsupportedScheme(SignatureScheme),
 }
 
 impl fmt::Display for CertificateError {
@@ -34,6 +38,9 @@ impl fmt::Display for CertificateError {
             CertificateError::InvalidFormat => write!(f, "Invalid certificate format"),
             CertificateError::FingerprintMismatch => write!(f, "Fingerprint mismatch"),
             CertificateError::GenerationFailed => write!(f, "Certificate generation failed"),
+            CertificateError::UnsupportedScheme(scheme) => {
+                write!(f, "Cannot generate a certificate for {scheme:?}")
+            }
         }
     }
 }
@@ -57,7 +64,8 @@ pub fn generate_self_signed_certificate() -> Result<DtlsCertificate, Certificate
 /// Generate a self-signed certificate for DTLS with a given crypto provider and signature scheme
 ///
 /// The provider generates the key, draws the serial number and signs the certificate. The
-/// certificate is valid for a year, with the subject `CN=DTLS Peer, O=DTLS`.
+/// certificate is valid from a day before it is made, so peers whose clocks run behind accept
+/// it, until a year after, with the subject `CN=DTLS Peer, O=DTLS`.
 ///
 /// The scheme is that of the certificate's key, for its own signature and for the handshake
 /// signatures made with it. It is independent of the key exchange groups. Supported:
@@ -65,7 +73,8 @@ pub fn generate_self_signed_certificate() -> Result<DtlsCertificate, Certificate
 /// * [`SignatureScheme::ECDSA_SECP256R1_SHA256`], which WebRTC endpoints expect
 /// * [`SignatureScheme::ECDSA_SECP384R1_SHA384`]
 ///
-/// Fails if the provider cannot generate a key for the scheme.
+/// Fails with [`CertificateError::UnsupportedScheme`] for any other scheme, or one the provider
+/// cannot generate a key for.
 ///
 /// This function requires the `rcgen` feature to be enabled.
 pub fn generate_self_signed_certificate_with(
@@ -75,14 +84,20 @@ pub fn generate_self_signed_certificate_with(
     let (algorithm, hash) = match scheme {
         SignatureScheme::ECDSA_SECP256R1_SHA256 => (&PKCS_ECDSA_P256_SHA256, HashAlgorithm::SHA256),
         SignatureScheme::ECDSA_SECP384R1_SHA384 => (&PKCS_ECDSA_P384_SHA384, HashAlgorithm::SHA384),
-        _ => return Err(CertificateError::GenerationFailed),
+        _ => return Err(CertificateError::UnsupportedScheme(scheme)),
     };
     let failed = |_| CertificateError::GenerationFailed;
 
-    let generated = provider
-        .key_provider
-        .generate_signing_key(scheme)
-        .map_err(failed)?;
+    let mut generated =
+        provider
+            .key_provider
+            .generate_signing_key(scheme)
+            .map_err(|e| match e {
+                CryptoError::UnsupportedSigningKeyScheme(s) => {
+                    CertificateError::UnsupportedScheme(s)
+                }
+                _ => CertificateError::GenerationFailed,
+            })?;
     let signer = ProviderSigner {
         key: RefCell::new(
             provider
@@ -90,7 +105,7 @@ pub fn generate_self_signed_certificate_with(
                 .load_private_key(&generated.private_key)
                 .map_err(failed)?,
         ),
-        public_key: generated.public_key.clone(),
+        public_key: std::mem::take(&mut generated.public_key),
         algorithm,
         hash,
     };
@@ -107,17 +122,18 @@ pub fn generate_self_signed_certificate_with(
     // Configure as end entity certificate (not a CA)
     params.is_ca = IsCa::NoCa;
 
-    // Set validity period (1 year)
-    let not_before = OffsetDateTime::now_utc();
-    let not_after = not_before + Duration::days(365);
-    params.not_before = not_before;
-    params.not_after = not_after;
+    // Valid from a day ago, so a peer whose clock runs behind ours doesn't reject it as not yet
+    // valid, until a year from now.
+    let now = OffsetDateTime::now_utc();
+    params.not_before = now - Duration::days(1);
+    params.not_after = now + Duration::days(365);
 
     // Serial number: must be unique for Firefox compatibility, not only across all certificates
     // of this process, but also across all certificates of other processes/machines!
     // See: https://github.com/versatica/mediasoup/issues/127#issuecomment-474460153
     // and https://github.com/algesten/str0m/issues/517
-    // Drawn from the provider's random source, like the key pair.
+    // Drawn from the provider's random source. The key pair comes from the key provider, which
+    // like the key exchange groups uses its backend's own generator.
     let mut serial_buf = [0u8; 16];
     provider
         .secure_random
@@ -131,7 +147,8 @@ pub fn generate_self_signed_certificate_with(
 
     Ok(DtlsCertificate {
         certificate: cert.der().to_vec(),
-        private_key: generated.private_key.clone(),
+        // The certificate keeps the key; what's left in `generated` is zeroed on drop.
+        private_key: std::mem::take(&mut generated.private_key),
     })
 }
 

@@ -6,15 +6,15 @@ use der::{Decode, Encode};
 use ecdsa::{Signature, SigningKey, VerifyingKey};
 use p256::NistP256;
 use p384::NistP384;
+use p384::elliptic_curve::Generate;
 use pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use spki::ObjectIdentifier;
 use x509_cert::Certificate as X509Certificate;
 
 use super::super::SigningKey as SigningKeyTrait;
 use super::super::check_verify_scheme;
-use super::super::{GeneratedSigningKey, KeyProvider, SecureRandom, SignatureVerifier};
+use super::super::{GeneratedSigningKey, KeyProvider, SignatureVerifier};
 use super::super::{OID_P256, OID_P384};
-use super::random::SECURE_RANDOM;
 use crate::buffer::Buf;
 use crate::types::{HashAlgorithm, NamedGroup, SignatureAlgorithm, SignatureScheme};
 use crate::{CryptoError, CryptoOperation};
@@ -113,28 +113,16 @@ impl SigningKeyTrait for EcdsaSigningKey {
 #[derive(Debug)]
 pub(super) struct RustCryptoKeyProvider;
 
-/// Generates a key on one curve from the provider's random bytes. Those are a
-/// valid secret key unless they are zero or not below the group order, which
-/// almost never happens: then it draws again.
+/// Generates a key on one curve with the system's generator, like the key
+/// exchange groups' ephemeral keys.
 macro_rules! generate_signing_key {
-    ($curve:ty, $len:literal) => {{
-        let failed = || CryptoError::OperationFailed(CryptoOperation::GenerateSigningKey);
-        let mut secret = zeroize::Zeroizing::new([0u8; $len]);
-        let mut key = None;
-        for _ in 0..8 {
-            SECURE_RANDOM.fill(secret.as_mut())?;
-            if let Ok(k) = SigningKey::<$curve>::from_slice(secret.as_ref()) {
-                key = Some(k);
-                break;
-            }
-        }
-        let key = key.ok_or_else(failed)?;
+    ($curve:ty) => {{
+        let key = SigningKey::<$curve>::generate();
+        let private_key = key
+            .to_pkcs8_der()
+            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateSigningKey))?;
         Ok(GeneratedSigningKey {
-            private_key: key
-                .to_pkcs8_der()
-                .map_err(|_| failed())?
-                .as_bytes()
-                .to_vec(),
+            private_key: private_key.as_bytes().to_vec(),
             public_key: key.verifying_key().to_sec1_point(false).as_bytes().to_vec(),
         })
     }};
@@ -146,8 +134,8 @@ impl KeyProvider for RustCryptoKeyProvider {
         scheme: SignatureScheme,
     ) -> Result<GeneratedSigningKey, CryptoError> {
         match scheme {
-            SignatureScheme::ECDSA_SECP256R1_SHA256 => generate_signing_key!(NistP256, 32),
-            SignatureScheme::ECDSA_SECP384R1_SHA384 => generate_signing_key!(NistP384, 48),
+            SignatureScheme::ECDSA_SECP256R1_SHA256 => generate_signing_key!(NistP256),
+            SignatureScheme::ECDSA_SECP384R1_SHA384 => generate_signing_key!(NistP384),
             _ => Err(CryptoError::UnsupportedSigningKeyScheme(scheme)),
         }
     }
