@@ -153,7 +153,7 @@ fn dtls13_client_certificate_not_required() {
     complete_dtls13_handshake(&mut client, &mut server, now);
 }
 
-#[cfg(feature = "rcgen")]
+#[cfg(all(feature = "rcgen", feature = "aws-lc-rs"))]
 mod pqc {
     use std::collections::VecDeque;
 
@@ -778,6 +778,7 @@ fn dtls13_hello_retry_request_flow() {
 }
 
 #[test]
+#[cfg(feature = "aws-lc-rs")]
 fn dtls13_handshake_aes_256_gcm() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
@@ -859,6 +860,7 @@ fn dtls13_handshake_aes_256_gcm() {
 }
 
 #[test]
+#[cfg(feature = "aws-lc-rs")]
 fn dtls13_handshake_chacha20_poly1305() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
@@ -941,6 +943,7 @@ fn dtls13_handshake_chacha20_poly1305() {
 }
 
 #[test]
+#[cfg(feature = "aws-lc-rs")]
 fn dtls13_handshake_secp256r1_key_exchange() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;
@@ -1224,6 +1227,7 @@ fn dtls13_handshake_timeout_expires() {
 }
 
 #[test]
+#[cfg(feature = "aws-lc-rs")]
 fn dtls13_hrr_with_p256_then_x25519() {
     // Client offers P-256 key_share but server prefers X25519. Since the
     // client's key_share does not match the server's preferred group, the
@@ -1355,6 +1359,7 @@ fn dtls13_hrr_with_p256_then_x25519() {
 }
 
 #[test]
+#[cfg(feature = "aws-lc-rs")]
 fn dtls13_hrr_handshake_completes_after_packet_loss() {
     use dimpl::Config;
     use dimpl::certificate::generate_self_signed_certificate;

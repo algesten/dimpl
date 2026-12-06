@@ -52,10 +52,10 @@ pub enum Psk {
     },
 }
 
-#[cfg(feature = "aws-lc-rs")]
+#[cfg(all(test, feature = "aws-lc-rs"))]
 use crate::crypto::aws_lc_rs;
 
-#[cfg(feature = "rust-crypto")]
+#[cfg(all(test, feature = "rust-crypto"))]
 use crate::crypto::rust_crypto;
 
 /// DTLS configuration shared by all connections.
@@ -590,13 +590,7 @@ impl ConfigBuilder {
 
         let crypto_provider = self
             .crypto_provider
-            .or_else(|| CryptoProvider::get_default().cloned());
-
-        #[cfg(feature = "aws-lc-rs")]
-        let crypto_provider = crypto_provider.or_else(|| Some(aws_lc_rs::default_provider()));
-
-        #[cfg(feature = "rust-crypto")]
-        let crypto_provider = crypto_provider.or_else(|| Some(rust_crypto::default_provider()));
+            .or_else(CryptoProvider::resolve_default);
 
         let crypto_provider = crypto_provider.expect(
             "No crypto provider available. Either set one explicitly via \

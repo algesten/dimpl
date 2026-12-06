@@ -790,7 +790,7 @@ fn dtls12_handshake_client_certificate_auth() {
 }
 
 #[test]
-#[cfg(feature = "rcgen")]
+#[cfg(all(feature = "rcgen", feature = "aws-lc-rs"))]
 fn dtls12_handshake_secp384r1_key_exchange() {
     //! Configure to use only P-384 for key exchange, complete the handshake,
     //! and verify both sides reach connected.

@@ -1,15 +1,21 @@
 //! Certificate generation and formatting utilities exposed via the public `certificate` module.
 //!
 //! This module provides helpers to generate self-signed certificates suitable for DTLS,
-//! compute fingerprints, and format them for display.
+//! compute fingerprints, and format them for display. The crypto provider generates the
+//! key, draws the serial number, signs the certificate and hashes the fingerprint; rcgen
+//! only encodes the certificate.
 
+use std::cell::RefCell;
 use std::fmt;
 
-use aws_lc_rs::digest;
-use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa};
+use rcgen::{PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384};
+use rcgen::{PublicKeyData, SignatureAlgorithm};
 use time::{Duration, OffsetDateTime};
 
-use crate::crypto::aws_lc_rs::default_provider;
+use crate::buffer::Buf;
+use crate::crypto::{CryptoProvider, SigningKey};
+use crate::types::{HashAlgorithm, SignatureScheme};
 
 /// Certificate utility error types
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,15 +42,58 @@ impl std::error::Error for CertificateError {}
 
 pub use crate::DtlsCertificate;
 
-/// Generate a self-signed certificate for DTLS
+/// Generate a self-signed ECDSA P-256 certificate for DTLS
+///
+/// Uses the provider [`Config::builder()`](crate::Config::builder) would: the installed
+/// default, else the one compiled in by the `aws-lc-rs` or `rust-crypto` feature. Fails
+/// when there is none.
 ///
 /// This function requires the `rcgen` feature to be enabled.
 pub fn generate_self_signed_certificate() -> Result<DtlsCertificate, CertificateError> {
-    // Create a key pair for the certificate
-    let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-        .map_err(|_| CertificateError::GenerationFailed)?;
+    let provider = CryptoProvider::resolve_default().ok_or(CertificateError::GenerationFailed)?;
+    generate_self_signed_certificate_with(&provider)
+}
 
-    // Set up certificate parameters
+/// Generate a self-signed ECDSA P-256 certificate for DTLS with a given crypto provider
+///
+/// The provider generates the key, draws the serial number and signs the certificate. The
+/// certificate is valid for a year, with the subject `CN=DTLS Peer, O=DTLS`.
+///
+/// This function requires the `rcgen` feature to be enabled.
+pub fn generate_self_signed_certificate_with(
+    provider: &CryptoProvider,
+) -> Result<DtlsCertificate, CertificateError> {
+    generate(provider, SignatureScheme::ECDSA_SECP256R1_SHA256)
+}
+
+/// A self-signed certificate whose key signs with `scheme`.
+pub(crate) fn generate(
+    provider: &CryptoProvider,
+    scheme: SignatureScheme,
+) -> Result<DtlsCertificate, CertificateError> {
+    let (algorithm, hash) = match scheme {
+        SignatureScheme::ECDSA_SECP256R1_SHA256 => (&PKCS_ECDSA_P256_SHA256, HashAlgorithm::SHA256),
+        SignatureScheme::ECDSA_SECP384R1_SHA384 => (&PKCS_ECDSA_P384_SHA384, HashAlgorithm::SHA384),
+        _ => return Err(CertificateError::GenerationFailed),
+    };
+    let failed = |_| CertificateError::GenerationFailed;
+
+    let generated = provider
+        .key_provider
+        .generate_signing_key(scheme)
+        .map_err(failed)?;
+    let signer = ProviderSigner {
+        key: RefCell::new(
+            provider
+                .key_provider
+                .load_private_key(&generated.private_key)
+                .map_err(failed)?,
+        ),
+        public_key: generated.public_key.clone(),
+        algorithm,
+        hash,
+    };
+
     let mut params = CertificateParams::new(Vec::<String>::new())
         .map_err(|_| CertificateError::GenerationFailed)?;
 
@@ -67,37 +116,44 @@ pub fn generate_self_signed_certificate() -> Result<DtlsCertificate, Certificate
     // of this process, but also across all certificates of other processes/machines!
     // See: https://github.com/versatica/mediasoup/issues/127#issuecomment-474460153
     // and https://github.com/algesten/str0m/issues/517
-    // Drawn from the aws-lc-rs provider's random source, like the key pair.
+    // Drawn from the provider's random source, like the key pair.
     let mut serial_buf = [0u8; 16];
-    default_provider()
+    provider
         .secure_random
         .fill(&mut serial_buf)
-        .map_err(|_| CertificateError::GenerationFailed)?;
+        .map_err(failed)?;
     params.serial_number = Some(serial_buf.to_vec().into());
 
-    // Build the certificate
     let cert = params
-        .self_signed(&key_pair)
+        .self_signed(&signer)
         .map_err(|_| CertificateError::GenerationFailed)?;
 
-    // Get the certificate in DER format
-    let cert_der = cert.der().to_vec();
-
-    // Get the private key in DER format
-    let key_der = key_pair.serialize_der();
-
     Ok(DtlsCertificate {
-        certificate: cert_der,
-        private_key: key_der,
+        certificate: cert.der().to_vec(),
+        private_key: generated.private_key.clone(),
     })
 }
 
 /// Calculate a certificate fingerprint using SHA-256
 ///
+/// Hashes with the provider [`Config::builder()`](crate::Config::builder) would use.
+///
 /// This function requires the `rcgen` feature to be enabled.
+///
+/// # Panics
+///
+/// Panics if there is no crypto provider: none installed as the default, and neither the
+/// `aws-lc-rs` nor the `rust-crypto` feature enabled.
 pub fn calculate_fingerprint(cert_der: &[u8]) -> Vec<u8> {
-    // Use SHA-256 to calculate the fingerprint
-    digest::digest(&digest::SHA256, cert_der).as_ref().to_vec()
+    let provider = CryptoProvider::resolve_default().expect(
+        "No crypto provider available. Either install a default via \
+         CryptoProvider::install_default(), or enable the 'aws-lc-rs' or 'rust-crypto' feature.",
+    );
+    let mut hash = provider.hash_provider.create_hash(HashAlgorithm::SHA256);
+    hash.update(cert_der);
+    let mut out = Buf::new();
+    hash.clone_and_finalize(&mut out);
+    out.into_vec()
 }
 
 /// Format a fingerprint as a colon-separated hex string
@@ -129,6 +185,35 @@ impl DtlsCertificate {
     /// This method requires the `rcgen` feature to be enabled.
     pub fn fingerprint_str(&self) -> String {
         format_fingerprint(&self.fingerprint())
+    }
+}
+
+/// Signs a certificate for rcgen with a key the crypto provider loaded.
+struct ProviderSigner {
+    key: RefCell<Box<dyn SigningKey>>,
+    public_key: Vec<u8>,
+    algorithm: &'static SignatureAlgorithm,
+    hash: HashAlgorithm,
+}
+
+impl PublicKeyData for ProviderSigner {
+    fn der_bytes(&self) -> &[u8] {
+        &self.public_key
+    }
+
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
+        self.algorithm
+    }
+}
+
+impl rcgen::SigningKey for ProviderSigner {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        let mut signature = Buf::new();
+        self.key
+            .borrow_mut()
+            .sign(msg, self.hash, &mut signature)
+            .map_err(|_| rcgen::Error::RemoteKeyError)?;
+        Ok(signature.into_vec())
     }
 }
 

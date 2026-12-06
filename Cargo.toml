@@ -32,11 +32,9 @@ rust-crypto = [
 _crypto-common = ["dep:der", "dep:pkcs8", "dep:sec1", "dep:signature", "dep:spki", "dep:x509-cert"]
 
 # Self-signed certificate generation.
-# rcgen can either use ring or aws-lc-rs. We have decided to use aws-lc-rs to limit the number
-# of crypto libraries we depend upon. If you enable rcgen, you are implicitly also compiling aws-lc-rs.
-# The self-signed certificate comes with a sha256 fingerprint that, where we use aws-lc-rs to compute it.
-# Since we are compiling aws-lc-rs anyway, enabling the feature is no extra cost.
-rcgen = ["dep:rcgen", "aws-lc-rs"]
+# rcgen only encodes the certificate: the crypto provider generates the key, draws the serial
+# number and signs. Pair it with a provider feature or an installed default provider.
+rcgen = ["dep:rcgen"]
 
 [dependencies]
 log = "0.4.29"
@@ -74,7 +72,7 @@ x25519-dalek = { version = "3", optional = true, features = ["getrandom", "stati
 ml-kem = { version = "0.3.4", optional = true, features = ["getrandom", "zeroize"] }
 
 # certificate generation
-rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs"], optional = true }
+rcgen = { version = "0.14.7", default-features = false, optional = true }
 
 [dev-dependencies]
 openssl = { version = "0.10.80", features = ["vendored"] }

@@ -682,33 +682,45 @@ impl CryptoProvider {
     pub fn get_default() -> Option<&'static CryptoProvider> {
         DEFAULT.get()
     }
+
+    /// The installed default provider, else one compiled in by the `aws-lc-rs`
+    /// or `rust-crypto` feature, in that order.
+    pub(crate) fn resolve_default() -> Option<CryptoProvider> {
+        let provider = Self::get_default().cloned();
+
+        #[cfg(feature = "aws-lc-rs")]
+        let provider = provider.or_else(|| Some(super::aws_lc_rs::default_provider()));
+
+        #[cfg(feature = "rust-crypto")]
+        let provider = provider.or_else(|| Some(super::rust_crypto::default_provider()));
+
+        provider
+    }
 }
 
-#[cfg(all(test, feature = "rcgen"))]
+#[cfg(all(test, feature = "rcgen", feature = "_crypto-common"))]
 mod tests {
     use super::*;
 
+    fn certificate(scheme: SignatureScheme) -> Vec<u8> {
+        // unwrap: is ok because these tests only run with the rcgen feature and a provider
+        let provider = CryptoProvider::resolve_default().unwrap();
+        crate::certificate::generate(&provider, scheme)
+            .expect("generate certificate")
+            .certificate
+    }
+
     #[test]
     fn cert_named_group_p256() {
-        use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
-
-        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-        let params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        let cert = params.self_signed(&key_pair).unwrap();
-
-        let group = cert_named_group(cert.der()).unwrap();
+        let cert = certificate(SignatureScheme::ECDSA_SECP256R1_SHA256);
+        let group = cert_named_group(&cert).unwrap();
         assert_eq!(group, NamedGroup::Secp256r1);
     }
 
     #[test]
     fn cert_named_group_p384() {
-        use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P384_SHA384};
-
-        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
-        let params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        let cert = params.self_signed(&key_pair).unwrap();
-
-        let group = cert_named_group(cert.der()).unwrap();
+        let cert = certificate(SignatureScheme::ECDSA_SECP384R1_SHA384);
+        let group = cert_named_group(&cert).unwrap();
         assert_eq!(group, NamedGroup::Secp384r1);
     }
 
