@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{Config, Dtls};
+use dimpl::{Config, Dtls, DtlsCertificate, NamedGroup};
 
 use crate::common::*;
 
@@ -69,6 +69,51 @@ fn dtls13_handshake_with_small_mtu() {
         "Packets should respect MTU: max was {}",
         max_packet_size
     );
+}
+
+#[test]
+fn dtls13_minimum_mtu_hybrid_retry_with_configured_queue_capacity() {
+    check_minimum_mtu_hybrid_retry(Dtls::new_13);
+}
+
+fn check_minimum_mtu_hybrid_retry(new_server: fn(Arc<Config>, DtlsCertificate, Instant) -> Dtls) {
+    use dimpl::certificate::generate_self_signed_certificate;
+
+    let client_config = Config::builder()
+        .mtu(64)
+        .max_queue_tx(64)
+        .build()
+        .expect("client config");
+    let cert = || generate_self_signed_certificate().expect("certificate");
+    let now = Instant::now();
+    let mut client = Dtls::new_13(Arc::new(client_config), cert(), now);
+    client.set_active(true);
+    let server_config = Config::builder()
+        .max_queue_rx(64)
+        .build()
+        .expect("server config");
+    let mut server = new_server(Arc::new(server_config), cert(), now);
+    server.handle_timeout(now).expect("start server");
+    drain_outputs(&mut server);
+    client.handle_timeout(now).expect("send first ClientHello");
+    let hello = drain_outputs(&mut client).packets;
+    let deliver_flight = |packets: Vec<Vec<u8>>, to: &mut Dtls| {
+        assert!(!packets.is_empty());
+        let mut reply = Vec::new();
+        for packet in packets {
+            to.handle_packet(&packet).expect("handshake fragment");
+            reply.extend(drain_outputs(to).packets);
+        }
+        reply
+    };
+    let retry = deliver_flight(hello, &mut server);
+    let second_hello = deliver_flight(retry, &mut client);
+    assert!(!deliver_flight(second_hello, &mut server).is_empty());
+}
+
+#[test]
+fn auto_server_accepts_minimum_mtu_hybrid_cookie_retry() {
+    check_minimum_mtu_hybrid_retry(Dtls::new_auto);
 }
 
 #[test]
@@ -245,6 +290,7 @@ fn dtls13_fragmented_handshake_with_packet_loss() {
     let config = Arc::new(
         Config::builder()
             .mtu(200)
+            .kx_groups(&[NamedGroup::X25519])
             .flight_retries(8)
             .handshake_timeout(Duration::from_secs(120))
             .build()

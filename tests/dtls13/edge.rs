@@ -359,7 +359,7 @@ fn dtls13_recovers_from_corrupted_packet() {
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    let config = dtls13_config();
+    let config = dtls13_config_with_mtu(1150);
 
     let mut now = Instant::now();
 
@@ -1086,7 +1086,7 @@ fn dtls13_only_functional_signature_schemes_advertised() {
 
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
 
-    let config = dtls13_config();
+    let config = dtls13_config_with_mtu(1150);
 
     let now = Instant::now();
     let mut client = Dtls::new_13(config, client_cert, now);
@@ -1321,7 +1321,7 @@ fn dtls13_client_hello_padded_to_mtu() {
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let mtu = 1150; // default MTU
 
-    let config = dtls13_config();
+    let config = dtls13_config_with_mtu(1150);
 
     let now = Instant::now();
     let mut client = Dtls::new_13(config, client_cert, now);
@@ -1362,7 +1362,7 @@ fn dtls13_mixed_datagram_during_handshake_bogus_first() {
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    let config = dtls13_config();
+    let config = dtls13_config_with_mtu(1150);
 
     let now = Instant::now();
 

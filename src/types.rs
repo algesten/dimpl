@@ -80,7 +80,7 @@ impl Random {
 /// Elliptic curves and key exchange groups (RFC 8422, RFC 8446).
 ///
 /// Used for Elliptic Curve Diffie-Hellman Ephemeral (ECDHE) key exchange.
-/// The same named groups are used in both DTLS 1.2 and DTLS 1.3.
+/// Classical groups are shared by DTLS 1.2 and DTLS 1.3. Hybrid groups use DTLS 1.3.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct NamedGroup(u16);
@@ -141,6 +141,8 @@ impl NamedGroup {
     pub const X25519: Self = Self(29);
     /// X448 (Curve448 for ECDHE).
     pub const X448: Self = Self(30);
+    /// X25519 combined with ML-KEM-768 (DTLS 1.3 only).
+    pub const X25519MLKEM768: Self = Self(0x11EC);
 
     /// Convert a wire format u16 value to a `NamedGroup`.
     pub const fn from_u16(value: u16) -> Self {
@@ -154,7 +156,7 @@ impl NamedGroup {
 
     /// Returns true if this is not a known TLS named group wire value.
     pub const fn is_unknown(&self) -> bool {
-        !matches!(*self, Self(1..=25 | 29..=30))
+        !matches!(*self, Self(1..=25 | 29..=30) | Self::X25519MLKEM768)
     }
 
     /// Parse a `NamedGroup` from wire format.
@@ -163,12 +165,21 @@ impl NamedGroup {
         Ok((input, NamedGroup::from_u16(value)))
     }
 
-    /// Returns true if this named group is supported by this implementation.
+    /// Returns true if this named group is supported for classical key exchange.
     pub fn is_supported(&self) -> bool {
         Self::supported().contains(self)
     }
 
-    /// All recognized named groups (every non-`Unknown` variant).
+    pub(crate) fn is_supported_for(&self, version: ProtocolVersion) -> bool {
+        match version {
+            ProtocolVersion::DTLS1_2 => self.is_supported(),
+            // X25519MLKEM768 is only defined for DTLS 1.3.
+            ProtocolVersion::DTLS1_3 => self.is_supported() || *self == Self::X25519MLKEM768,
+            _ => false,
+        }
+    }
+
+    /// All recognized classical named groups.
     pub const fn all() -> &'static [NamedGroup; 27] {
         &[
             NamedGroup::Sect163k1,
@@ -201,7 +212,7 @@ impl NamedGroup {
         ]
     }
 
-    /// Supported named groups in preference order.
+    /// Supported classical named groups in preference order.
     pub const fn supported() -> &'static [NamedGroup; 4] {
         &[
             NamedGroup::X25519,
@@ -242,6 +253,7 @@ impl fmt::Debug for NamedGroup {
             NamedGroup::Secp521r1 => f.write_str("Secp521r1"),
             NamedGroup::X25519 => f.write_str("X25519"),
             NamedGroup::X448 => f.write_str("X448"),
+            NamedGroup::X25519MLKEM768 => f.write_str("X25519MLKEM768"),
             _ => f.debug_tuple("Unknown").field(&self.0).finish(),
         }
     }

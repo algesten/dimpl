@@ -1,6 +1,7 @@
 # Unreleased
 
   * Fix DTLS 1.3 panic when a handshake flight needs more than 12 records #224
+  * Add X25519MLKEM768 key exchange for DTLS 1.3 #221
   * Return `BufferTooSmall` for `PeerCert` when the poll buffer is too small #218
   * Draw handshake randoms, cookie secrets, nonces and jitter from `secure_random` #219
   * Configure SRTP profiles with server preference order for DTLS 1.2/1.3 (breaking) #215

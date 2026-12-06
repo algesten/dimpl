@@ -14,7 +14,7 @@
 //! The provider system is organized into these main components:
 //!
 //! - **Cipher Suites** ([`SupportedDtls12CipherSuite`]): Factory for AEAD ciphers
-//! - **Key Exchange Groups** ([`SupportedKxGroup`]): Factory for ECDHE key exchanges
+//! - **Key Exchange Groups** ([`SupportedKxGroup`]): Factory for ECDHE and hybrid key exchanges
 //! - **Signature Verification** ([`SignatureVerifier`]): Verify signatures in certificates
 //! - **Key Provider** ([`KeyProvider`]): Parse and load private keys
 //! - **Secure Random** ([`SecureRandom`]): Cryptographically secure RNG
@@ -239,6 +239,8 @@ pub trait ActiveKeyExchange: CryptoSafe {
     fn pub_key(&self) -> &[u8];
 
     /// Complete exchange with peer's public key, returning shared secret.
+    ///
+    /// For KEM-based groups the server provides a ciphertext in its key share.
     fn complete(self: Box<Self>, peer_pub: &[u8], out: &mut Buf) -> Result<(), CryptoError>;
 
     /// Get the named group for this exchange.
@@ -290,6 +292,19 @@ pub trait SupportedKxGroup: CryptoSafe {
     /// Start a new key exchange, generating ephemeral keypair.
     /// The provided `buf` will be used to store the public key.
     fn start_exchange(&self, buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError>;
+
+    /// Encapsulate to the client's key share for a KEM-based group.
+    ///
+    /// Replaces `public_key` with the server's key share and `shared_secret` with
+    /// the negotiated secret.
+    fn complete_exchange(
+        &self,
+        _peer_pub: &[u8],
+        _public_key: &mut Buf,
+        _shared_secret: &mut Buf,
+    ) -> Result<(), CryptoError> {
+        Err(CryptoError::UnsupportedKeyExchangeGroup(self.name()))
+    }
 }
 
 /// Signature verification against certificates.
@@ -533,7 +548,8 @@ pub struct CryptoProvider {
     // =========================================================================
     /// Supported key exchange groups (P-256, P-384, X25519).
     ///
-    /// Used for ECDHE key exchange in both DTLS versions.
+    /// Used for ECDHE key exchange in both DTLS versions. Providers can also
+    /// include a hybrid key exchange group for DTLS 1.3.
     pub kx_groups: &'static [&'static dyn SupportedKxGroup],
 
     /// Signature verification for certificates.

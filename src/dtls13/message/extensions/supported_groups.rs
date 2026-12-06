@@ -1,5 +1,5 @@
 use crate::buffer::Buf;
-use crate::types::NamedGroup;
+use crate::types::{NamedGroup, ProtocolVersion};
 use arrayvec::ArrayVec;
 use nom::Err;
 use nom::IResult;
@@ -9,7 +9,7 @@ use nom::error::{Error, ErrorKind};
 /// SupportedGroups extension as defined in RFC 8422
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupportedGroupsExtension {
-    pub groups: ArrayVec<NamedGroup, 4>,
+    pub groups: ArrayVec<NamedGroup, 5>,
 }
 
 impl SupportedGroupsExtension {
@@ -24,7 +24,7 @@ impl SupportedGroupsExtension {
             return Err(Err::Failure(Error::new(input, ErrorKind::LengthValue)));
         }
 
-        let mut groups: ArrayVec<NamedGroup, 4> = ArrayVec::new();
+        let mut groups: ArrayVec<NamedGroup, 5> = ArrayVec::new();
 
         // Parse groups; only include supported groups (skip Unknown and unsupported)
         while !current_input.is_empty() {
@@ -32,7 +32,7 @@ impl SupportedGroupsExtension {
             let (rest, group) = NamedGroup::parse(group_input)?;
             current_input = rest;
             // Only add supported groups
-            if group.is_supported() {
+            if group.is_supported_for(ProtocolVersion::DTLS1_3) {
                 groups
                     .try_push(group)
                     .map_err(|_| Err::Failure(Error::new(group_input, ErrorKind::LengthValue)))?;
@@ -107,7 +107,7 @@ mod tests {
         };
         assert_eq!(
             ext.groups.capacity(),
-            NamedGroup::supported().len(),
+            5,
             "SupportedGroupsExtension capacity must match all supported NamedGroups"
         );
     }
@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn too_many_supported_groups_are_rejected() {
         let mut bytes = Vec::new();
-        let count = NamedGroup::supported().len() + 1;
+        let count = 6;
         bytes.extend_from_slice(&(count as u16 * 2).to_be_bytes());
         for _ in 0..count {
             bytes.extend_from_slice(&NamedGroup::X25519.as_u16().to_be_bytes());

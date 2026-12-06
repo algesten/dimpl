@@ -23,7 +23,7 @@ aws-lc-rs = ["dep:aws-lc-rs", "dep:ccm", "dep:aes", "_crypto-common"]
 rust-crypto = [
             "dep:aes-gcm", "dep:chacha20poly1305", "dep:chacha20", "dep:p256",
             "dep:p384", "dep:x25519-dalek", "dep:sha2", "dep:hmac", "dep:hkdf",
-            "dep:ecdsa",
+            "dep:ecdsa", "dep:ml-kem",
             "dep:ccm", "dep:aes",
             "_crypto-common"
 ]
@@ -71,6 +71,7 @@ chacha20 = { version = "0.10", optional = true }
 ccm = { version = "0.6", default-features = false, optional = true }
 aes = { version = "0.9", optional = true }
 x25519-dalek = { version = "3", optional = true, features = ["getrandom", "static_secrets"] }
+ml-kem = { version = "0.3.4", optional = true, features = ["getrandom", "zeroize"] }
 
 # certificate generation
 rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs"], optional = true }

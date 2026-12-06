@@ -42,6 +42,10 @@
 //!   - `TLS_CHACHA20_POLY1305_SHA256`
 //! - **AEAD**: AES‑GCM 128/256, ChaCha20‑Poly1305 (no CBC/EtM modes).
 //! - **Key exchange**: ECDHE (P‑256/P‑384), X25519
+//! - **Post-quantum key exchange**: Both built-in providers support X25519MLKEM768 for DTLS 1.3.
+//!   Explicit DTLS 1.3 clients send their preferred share immediately, fragmenting the ClientHello as needed.
+//!   Auto clients send a classical share and offer the hybrid group for HelloRetryRequest.
+//!   Servers prefer the hybrid group when both peers support it. Certificate signatures remain ECDSA.
 //! - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384
 //! - **DTLS‑SRTP**: Exports keying material for `SRTP_AEAD_AES_256_GCM`,
 //!   `SRTP_AEAD_AES_128_GCM`, and `SRTP_AES128_CM_SHA1_80` ([RFC 5764], [RFC 7714]).
@@ -528,7 +532,9 @@ impl Dtls {
     /// **Client role** ([`set_active(true)`](Self::set_active)): the
     /// instance sends a hybrid ClientHello compatible with both DTLS 1.2
     /// and 1.3 servers and forks into the correct handshake once the
-    /// server responds. If the configuration only enables PSK DTLS 1.2
+    /// server responds. The probe requires a classical key exchange group.
+    /// Use [`new_13`](Self::new_13) for a hybrid-only group configuration.
+    /// If the configuration only enables PSK DTLS 1.2
     /// suites, `new_auto` delegates to the DTLS 1.2 PSK state machine.
     pub fn new_auto(config: Arc<Config>, certificate: DtlsCertificate, now: Instant) -> Self {
         let inner = if is_dtls12_psk_only(config.as_ref()) {
@@ -718,6 +724,12 @@ impl Dtls {
         // Auto-sense client: resolve version on first server response
         let version = auto::server_hello_version(packet);
 
+        // The first fragment identifies the version. An earlier continuation
+        // can be recovered by the versioned engine on flight retransmission.
+        if matches!(version, auto::DetectedVersion::Continuation) {
+            return Ok(());
+        }
+
         // Check version before taking inner — returning an error
         // while inner is None would leave us unable to poll/timeout.
         if matches!(version, auto::DetectedVersion::Unknown) {
@@ -755,7 +767,7 @@ impl Dtls {
                 self.inner = Some(Inner::Client13(client13));
                 Ok(())
             }
-            auto::DetectedVersion::Unknown => unreachable!(),
+            auto::DetectedVersion::Unknown | auto::DetectedVersion::Continuation => unreachable!(),
         }
     }
 
@@ -1052,6 +1064,7 @@ mod test {
                 (Dtls::new_auto as Constructor, false),
             ] {
                 let config = Config::builder()
+                    .mtu(1800)
                     .srtp_profiles(profiles)
                     .build()
                     .expect("client config");
