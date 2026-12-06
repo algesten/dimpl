@@ -17,6 +17,31 @@ struct Hello {
     extensions: Vec<(u16, Vec<u8>)>,
 }
 
+#[test]
+fn dtls12_only_auto_offer_uses_classical_supported_groups() {
+    let config = Arc::new(
+        Config::builder()
+            .dtls13_cipher_suites(&[])
+            .build()
+            .expect("DTLS 1.2-only config"),
+    );
+    let cert = certificate::generate_self_signed_certificate().expect("certificate");
+    let now = Instant::now();
+    let advertised_groups = |mut client: Dtls| {
+        client.set_active(true);
+        client.handle_timeout(now).expect("send ClientHello");
+        next_hello(&mut client)
+            .extensions
+            .into_iter()
+            .find(|(kind, _)| *kind == 10)
+            .expect("supported_groups")
+            .1
+    };
+    let auto = Dtls::new_auto(Arc::clone(&config), cert.clone(), now);
+    let dtls12 = Dtls::new_12(config, cert, now);
+    assert_eq!(advertised_groups(auto), advertised_groups(dtls12));
+}
+
 fn next_hello(client: &mut Dtls) -> Hello {
     let mut packet = None;
     let mut buf = [0; 2048];
@@ -92,7 +117,7 @@ fn check_retry(
     group: Option<u16>,
 ) {
     let now = Instant::now();
-    let config = Arc::new(Config::builder().build().expect("config"));
+    let config = Arc::new(Config::builder().mtu(1800).build().expect("config"));
     let cert = certificate::generate_self_signed_certificate().expect("certificate");
     let mut client = new(config, cert, now);
     client.set_active(true);

@@ -430,8 +430,11 @@ impl State {
         // Generate key exchange for the first supported group (or HRR-selected group)
         let group = if let Some(hrr_group) = client.hrr_selected_group {
             hrr_group
+        } else if let Some(exchange) = &client.active_key_exchange {
+            // A cookie-only retry repeats the original share.
+            exchange.group()
         } else {
-            // Use the first supported group from config (filtered)
+            // Use the initial client preference from the configured groups.
             client
                 .engine
                 .config()
@@ -1241,7 +1244,7 @@ fn handshake_create_client_hello(
 
     // 2. supported_groups extension
     let sg_start = ext_buf.len();
-    let groups: ArrayVec<NamedGroup, 4> = engine.config().kx_groups().map(|g| g.name()).collect();
+    let groups: ArrayVec<NamedGroup, 5> = engine.config().kx_groups().map(|g| g.name()).collect();
     let sg = SupportedGroupsExtension { groups };
     sg.serialize(&mut ext_buf);
     let sg_end = ext_buf.len();

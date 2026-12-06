@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{Config, Dtls, Output, SrtpProfile};
+use dimpl::{Config, Dtls, NamedGroup, Output, SrtpProfile};
 
 use crate::wolfssl_helper::{DtlsEvent, WolfDtlsCert};
 
@@ -53,10 +53,11 @@ fn drain_dimpl_outputs(endpoint: &mut Dtls) -> DrainedOutputs {
     result
 }
 
-/// Create a DTLS 1.3 config.
+/// Use a classical first share for wolfSSL, which requires a compact initial ClientHello.
 fn dtls13_config() -> Arc<Config> {
     Arc::new(
         Config::builder()
+            .kx_groups(&[dimpl::NamedGroup::X25519])
             .build()
             .expect("Failed to build DTLS 1.3 config"),
     )
@@ -66,6 +67,7 @@ fn dtls13_config() -> Arc<Config> {
 fn dtls13_config_with_mtu(mtu: usize) -> Arc<Config> {
     Arc::new(
         Config::builder()
+            .kx_groups(&[dimpl::NamedGroup::X25519])
             .mtu(mtu)
             .build()
             .expect("Failed to build DTLS 1.3 config"),
@@ -79,6 +81,20 @@ fn dtls13_config_with_mtu(mtu: usize) -> Arc<Config> {
 #[test]
 #[cfg(feature = "rcgen")]
 fn dtls13_wolfssl_client_handshake() {
+    check_wolfssl_client_handshake(Dtls::new_13, dtls13_config());
+}
+
+#[test]
+#[cfg(feature = "rcgen")]
+fn wolfssl_accepts_default_auto_client_probe() {
+    check_wolfssl_client_handshake(Dtls::new_auto, Arc::new(Config::default()));
+}
+
+#[cfg(feature = "rcgen")]
+fn check_wolfssl_client_handshake(
+    new_client: fn(Arc<Config>, dimpl::DtlsCertificate, Instant) -> Dtls,
+    config: Arc<Config>,
+) {
     use dimpl::certificate::generate_self_signed_certificate;
 
     let _ = env_logger::try_init();
@@ -95,10 +111,8 @@ fn dtls13_wolfssl_client_handshake() {
         .new_dtls13_impl(true)
         .expect("Failed to create WolfSSL server");
 
-    let config = dtls13_config();
-
     let now = Instant::now();
-    let mut dimpl_client = Dtls::new_13(config, client_cert, now);
+    let mut dimpl_client = new_client(config, client_cert, now);
     dimpl_client.set_active(true);
 
     let mut now = Instant::now();
@@ -128,7 +142,9 @@ fn dtls13_wolfssl_client_handshake() {
         }
 
         while let Some(packet) = wolf_server.poll_datagram() {
-            let _ = dimpl_client.handle_packet(&packet);
+            dimpl_client
+                .handle_packet(&packet)
+                .expect("wolfSSL response");
         }
 
         if client_connected && server_connected {
@@ -140,6 +156,36 @@ fn dtls13_wolfssl_client_handshake() {
 
     assert!(client_connected, "dimpl client should be connected");
     assert!(server_connected, "WolfSSL server should be connected");
+}
+
+#[test]
+#[cfg(feature = "rcgen")]
+fn wolfssl_does_not_answer_default_fragmented_dtls13_client_hello() {
+    use dimpl::certificate::generate_self_signed_certificate;
+
+    let cert = generate_self_signed_certificate().expect("server certificate");
+    let mut server = WolfDtlsCert::new(cert.certificate, cert.private_key)
+        .new_dtls13_impl(true)
+        .expect("wolfSSL server");
+    let now = Instant::now();
+    let cert = generate_self_signed_certificate().expect("client certificate");
+    let mut client = Dtls::new_13(Arc::new(Config::default()), cert, now);
+    client.set_active(true);
+    client.handle_timeout(now).expect("initial ClientHello");
+    let fragments = drain_dimpl_outputs(&mut client).packets;
+    assert!(fragments.len() > 1);
+    let mut events = VecDeque::new();
+    for fragment in fragments {
+        assert_eq!(fragment[13], 1, "expected ClientHello");
+        server
+            .handle_receive(&fragment, &mut events)
+            .expect("deliver fragment");
+        assert!(
+            server.poll_datagram().is_none(),
+            "unexpected wolfSSL response"
+        );
+    }
+    assert!(!server.is_connected());
 }
 
 // NOTE: Keying material test skipped for WolfSSL interop.
@@ -1081,6 +1127,7 @@ fn dtls13_wolfssl_client_handshake_with_early_packet_loss() {
     // Use more retries for lossy conditions
     let config = Arc::new(
         Config::builder()
+            .kx_groups(&[dimpl::NamedGroup::X25519])
             .flight_retries(8)
             .build()
             .expect("Failed to build DTLS 1.3 config"),
@@ -2174,7 +2221,12 @@ fn dtls13_wolfssl_server_handles_out_of_order() {
 
     wolf_client.initiate().expect("initiate wolf client");
 
-    let config = dtls13_config();
+    let config = Arc::new(
+        Config::builder()
+            .kx_groups(&[NamedGroup::X25519])
+            .build()
+            .expect("classical configuration"),
+    );
     let now = Instant::now();
     let mut dimpl_server = Dtls::new_13(config, server_cert, now);
     dimpl_server.set_active(false);

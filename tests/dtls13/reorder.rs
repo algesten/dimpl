@@ -76,7 +76,7 @@ fn dtls13_handles_out_of_order_packets() {
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
 
-    let config = dtls13_config();
+    let config = dtls13_config_with_mtu(1150);
 
     let mut now = Instant::now();
 

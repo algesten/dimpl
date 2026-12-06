@@ -49,7 +49,14 @@ fn make_endpoint(ver: Ver, config: Arc<Config>, active: bool) -> Dtls {
 }
 
 fn cfg(mtu: usize) -> Arc<Config> {
-    Arc::new(Config::builder().mtu(mtu).build().unwrap())
+    Arc::new(
+        Config::builder()
+            .mtu(mtu)
+            .max_queue_tx(50)
+            .max_queue_rx(50)
+            .build()
+            .unwrap(),
+    )
 }
 
 /// Drive a handshake to completion. Returns `None` if it fails to connect
@@ -255,6 +262,40 @@ fn cross_v13_v13_normal() {
 // ── Small MTU (200) — fragmented ClientHello ───────────────────────────
 
 const FRAG: usize = 200;
+
+#[test]
+fn hybrid_retry_at_mtu_110_selects_dtls13_on_auto_client() {
+    check_fragmented_hybrid_retry(false);
+}
+
+fn check_fragmented_hybrid_retry(reverse: bool) {
+    let mut client = make_endpoint(Ver::Auto, default_config(), true);
+    let mut server = make_endpoint(Ver::V13, cfg(110), false);
+    let now = Instant::now();
+    server.handle_timeout(now).expect("start server");
+    drain_outputs(&mut server);
+    client.handle_timeout(now).expect("start client");
+    for packet in drain_outputs(&mut client).packets {
+        server.handle_packet(&packet).expect("first ClientHello");
+        let mut retries = drain_outputs(&mut server).packets;
+        if reverse {
+            retries.reverse();
+        }
+        for retry in retries {
+            client
+                .handle_packet(&retry)
+                .expect("HelloRetryRequest fragment");
+            drain_outputs(&mut client);
+        }
+    }
+
+    assert_eq!(client.protocol_version(), Some(ProtocolVersion::DTLS1_3));
+}
+
+#[test]
+fn reordered_hybrid_retry_selects_dtls13_on_auto_client() {
+    check_fragmented_hybrid_retry(true);
+}
 
 // auto × auto → 1.3
 

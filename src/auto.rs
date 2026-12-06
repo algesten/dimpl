@@ -11,6 +11,14 @@
 /// responds, the caller inspects the reply with `server_hello_version`
 /// and forks into the appropriate handshake path.
 ///
+/// The initial ClientHello carries a classical share. When the configured
+/// groups include X25519MLKEM768, the client advertises it in `supported_groups`
+/// so the server can request it in a HelloRetryRequest. The retry identifies
+/// DTLS 1.3 before the larger key shares are exchanged, so the versioned engine handles their
+/// fragmentation and auto-sense only handles a single-record probe. Some
+/// embedded peers reject fragmented initial ClientHellos by default. See
+/// [Pion's interoperability notes](https://joturk.net/posts/dtls#why-tls-falls-apart-on-postcards).
+///
 /// Server-side auto-sense does not use lightweight detection. Instead,
 /// it starts a DTLS 1.3 server which handles fragment reassembly natively
 /// and falls back to DTLS 1.2 via [`Error::Dtls12Fallback`] if the
@@ -23,6 +31,7 @@ use arrayvec::ArrayVec;
 use crate::buffer::Buf;
 use crate::crypto::ActiveKeyExchange;
 use crate::dtls12::message::Cookie;
+use crate::dtls12::message::SupportedGroupsExtension as Dtls12SupportedGroups;
 use crate::dtls13::message::KeyShareClientHello;
 use crate::dtls13::message::KeyShareEntry;
 use crate::dtls13::message::Random;
@@ -93,10 +102,13 @@ impl HybridClientHello {
         let mut rng = SeededRng::new(config.rng_seed(), config.crypto_provider().secure_random);
         let random = Random::new(&mut rng)?;
 
-        // Start ECDHE key exchange with the first supported group (filtered)
-        let group = config.kx_groups().next().ok_or(Error::CryptoError(
-            CryptoError::NoSupportedKeyExchangeGroups,
-        ))?;
+        // Start a classical key exchange for the initial probe.
+        let group = config
+            .initial_auto_kx_group()
+            .filter(|group| group.name().is_supported())
+            .ok_or(Error::CryptoError(
+                CryptoError::NoSupportedKeyExchangeGroups,
+            ))?;
         let kx_buf = Buf::new();
         let key_exchange = group.start_exchange(kx_buf).map_err(Error::CryptoError)?;
 
@@ -107,6 +119,7 @@ impl HybridClientHello {
         for cs in config.dtls13_cipher_suites() {
             suites.push(cs.suite().as_u16());
         }
+        let offers_dtls13 = !suites.is_empty();
         for cs in config
             .dtls12_cipher_suites()
             .filter(|cs| !cs.suite().is_psk())
@@ -128,7 +141,11 @@ impl HybridClientHello {
 
         // 2. supported_groups (filtered by config)
         let start = ext_buf.len();
-        let groups: ArrayVec<NamedGroup, 4> = config.kx_groups().map(|g| g.name()).collect();
+        let groups: ArrayVec<NamedGroup, 5> = config
+            .kx_groups()
+            .map(|g| g.name())
+            .filter(|name| offers_dtls13 || name.is_supported())
+            .collect();
         let sg = SupportedGroupsExtension { groups };
         sg.serialize(&mut ext_buf);
         ext_entries.push((EXT_SUPPORTED_GROUPS, start, ext_buf.len()));
@@ -219,13 +236,25 @@ impl HybridClientHello {
     }
 
     /// Apply an HVR cookie after the server has selected DTLS 1.2.
-    pub fn set_legacy_cookie(&mut self, cookie: Cookie) {
+    pub fn set_legacy_cookie(&mut self, cookie: Cookie, config: &Config) {
         self.cookie = cookie;
         // DTLS 1.3 requires an empty legacy cookie, so stop advertising it.
         self.extensions.retain(|ext| {
             ext.extension_type != ExtensionType::SupportedVersions
                 && ext.extension_type != ExtensionType::KeyShare
         });
+        let advertised_hybrid = config
+            .kx_groups()
+            .any(|group| group.name() == NamedGroup::X25519MLKEM768);
+        if advertised_hybrid {
+            let groups = config
+                .kx_groups()
+                .filter(|group| group.name().is_supported())
+                .map(|group| group.name())
+                .collect();
+            let supported = Dtls12SupportedGroups { groups };
+            self.set_extension(EXT_SUPPORTED_GROUPS, |out| supported.serialize(out));
+        }
     }
 
     /// Apply an HRR cookie, including its existing u16 length prefix.
@@ -432,6 +461,7 @@ impl ClientPending {
 pub(crate) enum DetectedVersion {
     Dtls12,
     Dtls13,
+    Continuation,
     Unknown,
 }
 
@@ -481,6 +511,15 @@ fn server_hello_version_inner(packet: &[u8]) -> Option<DetectedVersion> {
         | ((record_body[10] as usize) << 8)
         | (record_body[11] as usize);
     let body = record_body.get(12..12 + fragment_len)?;
+
+    // A fragmented HelloRetryRequest can split its extensions across datagrams.
+    // Its reserved random identifies DTLS 1.3 in the initial fragment.
+    if record_body[6..9] != [0, 0, 0] {
+        return Some(DetectedVersion::Continuation);
+    }
+    if body.get(2..34) == Some(&crate::dtls13::message::HRR_RANDOM) {
+        return Some(DetectedVersion::Dtls13);
+    }
 
     // ServerHello body:
     //   server_version(2) + random(32) + session_id_len(1) + session_id + ...

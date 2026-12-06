@@ -180,6 +180,7 @@ fn server_does_not_echo_client_legacy_session_id() {
 
     let config = Arc::new(
         Config::builder()
+            .kx_groups(&[dimpl::NamedGroup::X25519])
             .use_server_cookie(false)
             .build()
             .expect("build config"),
@@ -226,6 +227,7 @@ fn server_rejects_non_empty_client_legacy_cookie() {
 
     let config = Arc::new(
         Config::builder()
+            .kx_groups(&[dimpl::NamedGroup::X25519])
             .use_server_cookie(false)
             .build()
             .expect("build config"),
