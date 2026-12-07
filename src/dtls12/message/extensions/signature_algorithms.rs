@@ -1,4 +1,4 @@
-use super::super::{SignatureAndHashAlgorithm, SignatureAndHashAlgorithmVec};
+use super::super::{SignatureAlgorithm, SignatureAndHashAlgorithm, SignatureAndHashAlgorithmVec};
 use crate::buffer::Buf;
 use nom::Err;
 use nom::IResult;
@@ -15,9 +15,11 @@ impl SignatureAlgorithmsExtension {
     /// Create a default SignatureAlgorithmsExtension with standard algorithms
     pub fn default() -> Self {
         SignatureAlgorithmsExtension {
-            supported_signature_algorithms: SignatureAndHashAlgorithmVec::from(
-                *SignatureAndHashAlgorithm::supported(),
-            ),
+            supported_signature_algorithms: SignatureAndHashAlgorithm::supported()
+                .iter()
+                .copied()
+                .filter(|algorithm| algorithm.signature == SignatureAlgorithm::ECDSA)
+                .collect(),
         }
     }
 
@@ -105,14 +107,14 @@ mod tests {
     }
 
     #[test]
-    fn default_advertises_rsa() {
+    fn default_does_not_advertise_rsa_server_authentication() {
         let extension = SignatureAlgorithmsExtension::default();
 
         assert!(
             extension
                 .supported_signature_algorithms
                 .iter()
-                .any(|algorithm| algorithm.signature == SignatureAlgorithm::RSA)
+                .all(|algorithm| algorithm.signature != SignatureAlgorithm::RSA)
         );
     }
 

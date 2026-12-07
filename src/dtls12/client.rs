@@ -24,9 +24,7 @@ use crate::crypto::SrtpProfile;
 use crate::dtls12::Server;
 use crate::dtls12::context::AuthMode;
 use crate::dtls12::engine::Engine;
-use crate::dtls12::message::{
-    Body, CipherSuiteVec, ClientCertificateType, ClientHello, ClientKeyExchange,
-};
+use crate::dtls12::message::{Body, CipherSuiteVec, ClientHello, ClientKeyExchange};
 use crate::dtls12::message::{ClientEcdhePskKeys, ClientPskKeys, ServerKeyExchangeParams};
 use crate::dtls12::message::{CompressionMethod, ContentType, Cookie, CurveType};
 use crate::dtls12::message::{DigitallySigned, Dtls12CipherSuite};
@@ -505,7 +503,7 @@ impl State {
         let is_compatible = client
             .engine
             .crypto_context()
-            .is_client_cipher_suite_compatible(cs);
+            .is_cipher_suite_compatible(cs);
 
         if !is_compatible {
             return Err(Error::SecurityError(
@@ -899,22 +897,26 @@ impl State {
             unreachable!()
         };
 
+        // Check that the hash algorithm that is default fo the PrivateKey in use
+        // is one of the supported by the CertificateRequest
         // unwrap: CertificateRequest only received for certificate-based suites
-        let crypto = client.engine.crypto_context();
-        let signature = crypto.signature_algorithm().unwrap();
-        // unwrap: certificate mode always has a signing key and its default hash.
-        let hash = crypto.private_key_default_hash_algorithm().unwrap();
-        let algorithm = SignatureAndHashAlgorithm::new(hash, signature);
-        if !cr
-            .certificate_types
-            .contains(&ClientCertificateType::ECDSA_SIGN)
-            || !cr.supported_signature_algorithms.contains(&algorithm)
-        {
-            return Err(Error::CryptoError(
-                crate::CryptoError::SignatureAlgorithmNotOfferedByClient,
+        let hash_algorithm = client
+            .engine
+            .crypto_context()
+            .private_key_default_hash_algorithm()
+            .unwrap();
+
+        if !cr.supports_ecdsa_signature(hash_algorithm) {
+            return Err(Error::CertificateError(
+                crate::CertificateError::UnsupportedHashAlgorithm(hash_algorithm),
             )
             .into());
         }
+
+        debug!(
+            "Server supports CertificateVerify hash algorithm: {:?}",
+            hash_algorithm
+        );
 
         debug!("Received CertificateRequest; enabling client authentication path");
         client.certificate_verify = true;
@@ -1018,6 +1020,7 @@ impl State {
 
     fn send_certificate_verify(self, client: &mut Client) -> Result<Self, InternalError> {
         debug!("Sending CertificateVerify");
+
         // Send the certificate verify message
         client.engine.create_handshake(
             MessageType::CertificateVerify,
@@ -1325,16 +1328,12 @@ fn handshake_create_client_hello(
 ) -> Result<(), Error> {
     let client_version = ProtocolVersion::DTLS1_2;
 
-    // The client's certificate need not use the server's authentication algorithm.
+    // Get cipher suites from config that are compatible with our key
     let cipher_suites: CipherSuiteVec = engine
         .config()
         .dtls12_cipher_suites()
         .map(|cs| cs.suite())
-        .filter(|suite| {
-            engine
-                .crypto_context()
-                .is_client_cipher_suite_compatible(*suite)
-        })
+        .filter(|suite| engine.crypto_context().is_cipher_suite_compatible(*suite))
         .take(Dtls12CipherSuite::supported().len())
         .collect();
 
@@ -1469,19 +1468,33 @@ fn resolve_psk(engine: &mut Engine) -> Result<Vec<u8>, Error> {
 }
 
 fn handshake_create_certificate_verify(body: &mut Buf, engine: &mut Engine) -> Result<(), Error> {
-    let crypto = engine.crypto_context();
-    // unwrap: CertificateVerify is only sent in certificate mode.
-    let algorithm = SignatureAndHashAlgorithm::new(
-        crypto.private_key_default_hash_algorithm().unwrap(),
-        crypto.signature_algorithm().unwrap(),
-    );
+    // The hash algorithm to use is the default for the private key type, not
+    // the one negotiated to use with the selected cipher suite. I.e.
+    // if we negotiate ECDHE_ECDSA_AES256_GCM_SHA384, we are gogin to use
+    // SHA384 for the signature of the main crypto, but not for CertificateVerify
+    // where a private key using P256 curve means we use SHA256.
+    // unwrap: CertificateVerify only sent for certificate-based suites
+    let hash_alg = engine
+        .crypto_context()
+        .private_key_default_hash_algorithm()
+        .unwrap();
+    debug!("Using hash algorithm for signature: {:?}", hash_alg);
+
+    // Get the signature algorithm type
+    // unwrap: CertificateVerify only sent for certificate-based suites
+    let sig_alg = engine.crypto_context().signature_algorithm().unwrap();
+    debug!("Using signature algorithm: {:?}", sig_alg);
+
+    // Create the signature algorithm
+    let algorithm = SignatureAndHashAlgorithm::new(hash_alg, sig_alg);
+
     let mut signature = engine.pop_buffer();
 
     // Sign all handshake messages
     let handshake_data = &engine.transcript;
     engine
         .crypto_context
-        .sign_data(handshake_data, algorithm.hash, &mut signature)
+        .sign_data(handshake_data, hash_alg, &mut signature)
         .map_err(Error::CryptoError)?;
 
     debug!("Generated signature size: {} bytes", signature.len());

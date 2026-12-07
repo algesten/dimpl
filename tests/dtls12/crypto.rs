@@ -72,16 +72,10 @@ fn dtls12_all_cipher_suites() {
         for &suite in Dtls12CipherSuite::all().iter().filter(|s| !s.is_psk()) {
             eprintln!("Testing suite (dimpl client ↔️ ossl server): {:?}", suite);
 
-            run_dimpl_client_vs_ossl_server_for_suite(&provider, suite, false);
+            run_dimpl_client_vs_ossl_server_for_suite(&provider, suite);
 
-            if suite.signature_algorithm() == Some(SignatureAlgorithm::ECDSA) {
-                eprintln!("Testing suite (ossl client ↔️ dimpl server): {:?}", suite);
-                run_ossl_client_vs_dimpl_server_for_suite(
-                    &provider,
-                    suite,
-                    DtlsPKeyType::EcDsaP256,
-                );
-            }
+            eprintln!("Testing suite (ossl client ↔️ dimpl server): {:?}", suite);
+            run_ossl_client_vs_dimpl_server_for_suite(&provider, suite, DtlsPKeyType::EcDsaP256);
         }
     }
 }
@@ -106,24 +100,9 @@ fn config_for_suite(provider: &CryptoProvider, suite: Dtls12CipherSuite) -> Arc<
     )
 }
 
-fn run_dimpl_client_vs_ossl_server_for_suite(
-    provider: &CryptoProvider,
-    suite: Dtls12CipherSuite,
-    auto: bool,
-) {
-    // The local identity stays ECDSA even when the server authenticates with RSA.
-    let pkey_type = match suite.signature_algorithm() {
-        Some(SignatureAlgorithm::ECDSA) => DtlsPKeyType::EcDsaP256,
-        Some(SignatureAlgorithm::RSA) => DtlsPKeyType::Rsa2048,
-        _ => panic!("Unsupported signature algorithm in suite: {:?}", suite),
-    };
-
+fn run_dimpl_client_vs_ossl_server_for_suite(provider: &CryptoProvider, suite: Dtls12CipherSuite) {
     let client_cert = OsslDtlsCert::new(DtlsCertOptions::default());
-
-    let server_cert = OsslDtlsCert::new(DtlsCertOptions {
-        common_name: "WebRTC".into(),
-        pkey_type,
-    });
+    let server_cert = OsslDtlsCert::new(DtlsCertOptions::default());
 
     // Create OpenSSL server impl
     let mut server = server_cert
@@ -143,8 +122,7 @@ fn run_dimpl_client_vs_ossl_server_for_suite(
 
     let now = Instant::now();
 
-    let constructor = if auto { Dtls::new_auto } else { Dtls::new_12 };
-    let mut client = constructor(
+    let mut client = Dtls::new_12(
         config,
         dimpl::DtlsCertificate {
             certificate: client_x509_der,
@@ -358,23 +336,12 @@ fn assert_bidirectional_data(local: &mut Dtls, peer: &mut OsslDtlsImpl) {
 }
 
 #[test]
-fn dtls12_rsa_auto_client_fallback() {
-    for provider in providers() {
-        for suite in [
-            Dtls12CipherSuite::ECDHE_RSA_AES256_GCM_SHA384,
-            Dtls12CipherSuite::ECDHE_RSA_AES128_GCM_SHA256,
-        ] {
-            run_dimpl_client_vs_ossl_server_for_suite(&provider, suite, true);
-        }
-    }
-}
-
-#[test]
 fn dtls12_ecdsa_server_accepts_rsa_client_identity() {
     for provider in providers() {
         for suite in [
             Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256,
             Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384,
+            Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256,
         ] {
             run_ossl_client_vs_dimpl_server_for_suite(&provider, suite, DtlsPKeyType::Rsa2048);
         }

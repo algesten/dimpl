@@ -104,6 +104,18 @@ impl CertificateRequest {
             output.extend_from_slice(name_data);
         }
     }
+
+    /// Check whether the request permits our ECDSA identity and hash.
+    pub fn supports_ecdsa_signature(&self, hash_algorithm: super::HashAlgorithm) -> bool {
+        self.certificate_types
+            .contains(&ClientCertificateType::ECDSA_SIGN)
+            && self
+                .supported_signature_algorithms
+                .contains(&SignatureAndHashAlgorithm::new(
+                    hash_algorithm,
+                    super::SignatureAlgorithm::ECDSA,
+                ))
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +156,34 @@ mod test {
         let mut serialized = Buf::new();
         parsed.serialize(MESSAGE, &mut serialized);
         assert_eq!(&*serialized, MESSAGE);
+    }
+
+    #[test]
+    fn rsa_request_does_not_authorize_an_ecdsa_identity() {
+        use super::super::{HashAlgorithm, SignatureAlgorithm};
+
+        let mut types = CertificateTypeVec::new();
+        types.push(ClientCertificateType::RSA_SIGN);
+        let mut algorithms = SignatureAndHashAlgorithmVec::new();
+        algorithms.push(SignatureAndHashAlgorithm::new(
+            HashAlgorithm::SHA256,
+            SignatureAlgorithm::RSA,
+        ));
+        let mut request = CertificateRequest::new(types, algorithms, ArrayVec::new());
+        assert!(!request.supports_ecdsa_signature(HashAlgorithm::SHA256));
+
+        request
+            .certificate_types
+            .push(ClientCertificateType::ECDSA_SIGN);
+        assert!(!request.supports_ecdsa_signature(HashAlgorithm::SHA256));
+        request
+            .supported_signature_algorithms
+            .push(SignatureAndHashAlgorithm::new(
+                HashAlgorithm::SHA384,
+                SignatureAlgorithm::ECDSA,
+            ));
+        assert!(!request.supports_ecdsa_signature(HashAlgorithm::SHA256));
+        assert!(request.supports_ecdsa_signature(HashAlgorithm::SHA384));
     }
 
     #[test]

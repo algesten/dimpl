@@ -64,10 +64,6 @@ pub type CipherSuiteVec = ArrayVec<Dtls12CipherSuite, { Dtls12CipherSuite::suppo
 pub struct Dtls12CipherSuite(u16);
 
 impl Dtls12CipherSuite {
-    /// ECDHE with RSA authentication, AES-256-GCM, SHA-384.
-    pub const ECDHE_RSA_AES256_GCM_SHA384: Self = Self(0xC030);
-    /// ECDHE with RSA authentication, AES-128-GCM, SHA-256.
-    pub const ECDHE_RSA_AES128_GCM_SHA256: Self = Self(0xC02F);
     /// ECDHE with ECDSA authentication, AES-256-GCM, SHA-384.
     pub const ECDHE_ECDSA_AES256_GCM_SHA384: Self = Self(0xC02C);
     /// ECDHE with ECDSA authentication, AES-128-GCM, SHA-256.
@@ -94,8 +90,6 @@ impl Dtls12CipherSuite {
         !matches!(
             *self,
             Self::ECDHE_ECDSA_AES256_GCM_SHA384
-                | Self::ECDHE_RSA_AES256_GCM_SHA384
-                | Self::ECDHE_RSA_AES128_GCM_SHA256
                 | Self::ECDHE_ECDSA_AES128_GCM_SHA256
                 | Self::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256
                 | Self::PSK_AES128_CCM_8
@@ -113,9 +107,7 @@ impl Dtls12CipherSuite {
     pub fn verify_data_length(&self) -> usize {
         match *self {
             // AES-GCM suites
-            Self::ECDHE_RSA_AES256_GCM_SHA384
-            | Self::ECDHE_RSA_AES128_GCM_SHA256
-            | Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384
+            Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384
             | Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256
             | Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256
             | Dtls12CipherSuite::PSK_AES128_CCM_8
@@ -129,9 +121,7 @@ impl Dtls12CipherSuite {
     pub fn as_key_exchange_algorithm(&self) -> KeyExchangeAlgorithm {
         match *self {
             // All ECDHE ciphers
-            Self::ECDHE_RSA_AES256_GCM_SHA384
-            | Self::ECDHE_RSA_AES128_GCM_SHA256
-            | Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384
+            Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384
             | Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256
             | Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256 => {
                 KeyExchangeAlgorithm::EECDH
@@ -152,8 +142,6 @@ impl Dtls12CipherSuite {
         matches!(
             *self,
             Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384
-                | Self::ECDHE_RSA_AES256_GCM_SHA384
-                | Self::ECDHE_RSA_AES128_GCM_SHA256
                 | Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256
                 | Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256
                 | Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256
@@ -176,8 +164,6 @@ impl Dtls12CipherSuite {
             Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384,
             Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256,
             Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256,
-            Dtls12CipherSuite::ECDHE_RSA_AES256_GCM_SHA384,
-            Dtls12CipherSuite::ECDHE_RSA_AES128_GCM_SHA256,
             Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256,
             Dtls12CipherSuite::PSK_AES128_CCM_8,
         ]
@@ -188,10 +174,6 @@ impl Dtls12CipherSuite {
         cert_type: SignatureAlgorithm,
     ) -> &'static [Dtls12CipherSuite] {
         match cert_type {
-            SignatureAlgorithm::RSA => &[
-                Self::ECDHE_RSA_AES256_GCM_SHA384,
-                Self::ECDHE_RSA_AES128_GCM_SHA256,
-            ],
             SignatureAlgorithm::ECDSA => &[
                 Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384,
                 Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256,
@@ -212,10 +194,8 @@ impl Dtls12CipherSuite {
     /// The hash algorithm used by this cipher suite.
     pub fn hash_algorithm(&self) -> HashAlgorithm {
         match *self {
-            Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384
-            | Self::ECDHE_RSA_AES256_GCM_SHA384 => HashAlgorithm::SHA384,
+            Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384 => HashAlgorithm::SHA384,
             Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256
-            | Self::ECDHE_RSA_AES128_GCM_SHA256
             | Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256
             | Dtls12CipherSuite::PSK_AES128_CCM_8
             | Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256 => HashAlgorithm::SHA256,
@@ -228,9 +208,6 @@ impl Dtls12CipherSuite {
     /// Returns `None` for PSK cipher suites (no signature authentication).
     pub fn signature_algorithm(&self) -> Option<SignatureAlgorithm> {
         match *self {
-            Self::ECDHE_RSA_AES256_GCM_SHA384 | Self::ECDHE_RSA_AES128_GCM_SHA256 => {
-                Some(SignatureAlgorithm::RSA)
-            }
             Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384
             | Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256
             | Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256 => {
@@ -256,8 +233,6 @@ impl Dtls12CipherSuite {
 impl fmt::Debug for Dtls12CipherSuite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::ECDHE_RSA_AES256_GCM_SHA384 => f.write_str("ECDHE_RSA_AES256_GCM_SHA384"),
-            Self::ECDHE_RSA_AES128_GCM_SHA256 => f.write_str("ECDHE_RSA_AES128_GCM_SHA256"),
             Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384 => {
                 f.write_str("ECDHE_ECDSA_AES256_GCM_SHA384")
             }
