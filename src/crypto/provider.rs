@@ -152,9 +152,8 @@ use crate::CryptoError;
 use crate::buffer::{Buf, TmpBuf};
 use crate::crypto::{Aad, Nonce};
 use crate::dtls12::message::Dtls12CipherSuite;
-use crate::types::{
-    Dtls13CipherSuite, HashAlgorithm, NamedGroup, SignatureAlgorithm, SignatureScheme,
-};
+use crate::types::{Dtls13CipherSuite, HashAlgorithm, NamedGroup};
+use crate::types::{SignatureAlgorithm, SignatureScheme};
 
 /// OID for the P-256 elliptic curve (secp256r1 / prime256v1).
 #[cfg(feature = "_crypto-common")]

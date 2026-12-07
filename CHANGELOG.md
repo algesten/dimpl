@@ -1,9 +1,11 @@
 # Unreleased
 
   * Generate signing keys with `KeyProvider::generate_signing_key` #225
-  * Make self-signed certificates with the crypto provider; `rcgen` no longer enables aws-lc-rs (breaking) #225
+  * Make self-signed certificates with the crypto provider #225
+  * `rcgen` no longer enables aws-lc-rs (breaking) #225
   * Choose P-256 or P-384 for self-signed certificates #225
-  * Report an unsupported scheme as `CertificateError::UnsupportedScheme`; `CertificateError` is non-exhaustive (breaking) #225
+  * Report an unsupported scheme as `CertificateError::UnsupportedScheme` #225
+  * `CertificateError` is non-exhaustive (breaking) #225
   * Self-signed certificates are valid from a day before they are made #225
   * Fix DTLS 1.3 panic when a handshake flight needs more than 12 records #224
   * Add X25519MLKEM768 key exchange for DTLS 1.3 #221
