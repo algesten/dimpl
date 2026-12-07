@@ -8,6 +8,8 @@ use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA384_ASN1};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, UnparsedPublicKey};
 use aws_lc_rs::signature::{ECDSA_P384_SHA256_ASN1, ECDSA_P384_SHA384_ASN1};
 use aws_lc_rs::signature::{EcdsaKeyPair, EcdsaSigningAlgorithm, EcdsaVerificationAlgorithm};
+use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384};
+use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RsaKeyPair};
 use der::{Decode, Encode};
 use spki::ObjectIdentifier;
 use x509_cert::Certificate as X509Certificate;
@@ -23,6 +25,58 @@ use crate::{CryptoError, CryptoOperation};
 struct EcdsaSigningKey {
     key_pair: EcdsaKeyPair,
     signing_algorithm: &'static EcdsaSigningAlgorithm,
+}
+
+struct RsaSigningKey {
+    key_pair: RsaKeyPair,
+}
+
+impl SigningKey for RsaSigningKey {
+    fn sign(
+        &mut self,
+        data: &[u8],
+        hash_alg: HashAlgorithm,
+        out: &mut Buf,
+    ) -> Result<(), CryptoError> {
+        let algorithm = match hash_alg {
+            HashAlgorithm::SHA256 => &RSA_PKCS1_SHA256,
+            HashAlgorithm::SHA384 => &RSA_PKCS1_SHA384,
+            _ => {
+                return Err(CryptoError::UnsupportedSignaturePair {
+                    signature: SignatureAlgorithm::RSA,
+                    hash: hash_alg,
+                });
+            }
+        };
+        out.clear();
+        out.resize(self.key_pair.public_modulus_len(), 0);
+        self.key_pair
+            .sign(
+                algorithm,
+                &aws_lc_rs::rand::SystemRandom::new(),
+                data,
+                out.as_mut(),
+            )
+            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::Sign))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::RSA
+    }
+
+    fn hash_algorithm(&self) -> HashAlgorithm {
+        HashAlgorithm::SHA256
+    }
+
+    fn supported_hash_algorithms(&self) -> &[HashAlgorithm] {
+        &[HashAlgorithm::SHA256, HashAlgorithm::SHA384]
+    }
+}
+
+impl std::fmt::Debug for RsaSigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RsaSigningKey").finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for EcdsaSigningKey {
@@ -109,6 +163,11 @@ impl KeyProvider for AwsLcKeyProvider {
     }
 
     fn load_private_key(&self, key_der: &[u8]) -> Result<Box<dyn SigningKey>, CryptoError> {
+        if let Ok(key_pair) =
+            RsaKeyPair::from_pkcs8(key_der).or_else(|_| RsaKeyPair::from_der(key_der))
+        {
+            return Ok(Box::new(RsaSigningKey { key_pair }));
+        }
         // Try PKCS#8 DER format first (most common)
         if let Ok(key_pair) = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key_der) {
             return Ok(Box::new(EcdsaSigningKey {
@@ -213,13 +272,36 @@ impl SignatureVerifier for AwsLcSignatureVerifier {
         hash_alg: HashAlgorithm,
         sig_alg: SignatureAlgorithm,
     ) -> Result<(), CryptoError> {
-        if sig_alg != SignatureAlgorithm::ECDSA {
+        if sig_alg != SignatureAlgorithm::ECDSA && sig_alg != SignatureAlgorithm::RSA {
             return Err(CryptoError::UnsupportedSignatureAlgorithm(sig_alg));
         }
 
         let cert =
             X509Certificate::from_der(cert_der).map_err(|_| CryptoError::CertificateParseFailed)?;
         let spki = cert.tbs_certificate().subject_public_key_info();
+
+        if sig_alg == SignatureAlgorithm::RSA {
+            if spki.algorithm.oid != ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1") {
+                return Err(CryptoError::UnsupportedPublicKeyAlgorithm);
+            }
+            let algorithm = match hash_alg {
+                HashAlgorithm::SHA256 => &RSA_PKCS1_2048_8192_SHA256,
+                HashAlgorithm::SHA384 => &RSA_PKCS1_2048_8192_SHA384,
+                _ => {
+                    return Err(CryptoError::UnsupportedSignaturePair {
+                        signature: sig_alg,
+                        hash: hash_alg,
+                    });
+                }
+            };
+            let key = spki
+                .subject_public_key
+                .as_bytes()
+                .ok_or(CryptoError::InvalidSubjectPublicKey)?;
+            return UnparsedPublicKey::new(algorithm, key)
+                .verify(data, signature)
+                .map_err(|_| CryptoError::OperationFailed(CryptoOperation::VerifySignature));
+        }
 
         const OID_EC_PUBLIC_KEY: ObjectIdentifier =
             ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");

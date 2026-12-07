@@ -73,7 +73,7 @@ pub struct CryptoContext {
 
 /// Authentication mode for a DTLS 1.2 session.
 pub enum AuthMode {
-    /// Certificate-based authentication (ECDHE_ECDSA suites).
+    /// Certificate-based authentication (ECDHE_ECDSA or ECDHE_RSA suites).
     Certificate {
         /// DER-encoded certificate.
         certificate: Vec<u8>,
@@ -590,7 +590,7 @@ impl CryptoContext {
         Some((CurveType::NamedCurve, ke.group()))
     }
 
-    /// Check if the client's private key is compatible with a given cipher suite.
+    /// Check whether the server's private key can authenticate this cipher suite.
     pub fn is_cipher_suite_compatible(&self, cipher_suite: Dtls12CipherSuite) -> bool {
         match (&self.auth, cipher_suite.signature_algorithm()) {
             // Certificate-based suite needs a matching private key
@@ -602,6 +602,14 @@ impl CryptoContext {
             // Mismatch: cert context + PSK suite, or PSK context + cert suite
             _ => false,
         }
+    }
+
+    /// Client authentication is independent of the server's cipher suite signature.
+    pub fn is_client_cipher_suite_compatible(&self, cipher_suite: Dtls12CipherSuite) -> bool {
+        matches!(
+            (&self.auth, cipher_suite.signature_algorithm()),
+            (AuthMode::Certificate { .. }, Some(_)) | (AuthMode::Psk, None)
+        )
     }
 
     /// Get the client write IV if derived.

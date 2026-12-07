@@ -24,7 +24,9 @@ use crate::crypto::SrtpProfile;
 use crate::dtls12::Server;
 use crate::dtls12::context::AuthMode;
 use crate::dtls12::engine::Engine;
-use crate::dtls12::message::{Body, CipherSuiteVec, ClientHello, ClientKeyExchange};
+use crate::dtls12::message::{
+    Body, CipherSuiteVec, ClientCertificateType, ClientHello, ClientKeyExchange,
+};
 use crate::dtls12::message::{ClientEcdhePskKeys, ClientPskKeys, ServerKeyExchangeParams};
 use crate::dtls12::message::{CompressionMethod, ContentType, Cookie, CurveType};
 use crate::dtls12::message::{DigitallySigned, Dtls12CipherSuite};
@@ -70,8 +72,8 @@ pub struct Client {
     /// Buffer for defragmenting handshakes
     defragment_buffer: Buf,
 
-    /// Whether we requested a CertificateVerify
-    certificate_verify: bool,
+    /// Signature selected for the requested CertificateVerify.
+    certificate_verify: Option<SignatureAndHashAlgorithm>,
 
     /// Captured session hash for Extended Master Secret (RFC 7627)
     /// This is captured after ServerHelloDone to include the correct handshake messages
@@ -112,7 +114,7 @@ impl Client {
             server_random: None,
             server_certificates: Vec::with_capacity(3),
             defragment_buffer,
-            certificate_verify: false,
+            certificate_verify: None,
             captured_session_hash: None,
             last_now: now,
             local_events: VecDeque::new(),
@@ -171,7 +173,7 @@ impl Client {
             server_random: None,
             server_certificates: Vec::with_capacity(3),
             defragment_buffer,
-            certificate_verify: false,
+            certificate_verify: None,
             captured_session_hash: None,
             last_now: now,
             local_events: VecDeque::new(),
@@ -503,7 +505,7 @@ impl State {
         let is_compatible = client
             .engine
             .crypto_context()
-            .is_cipher_suite_compatible(cs);
+            .is_client_cipher_suite_compatible(cs);
 
         if !is_compatible {
             return Err(Error::SecurityError(
@@ -897,29 +899,31 @@ impl State {
             unreachable!()
         };
 
-        // Check that the hash algorithm that is default fo the PrivateKey in use
-        // is one of the supported by the CertificateRequest
         // unwrap: CertificateRequest only received for certificate-based suites
-        let hash_algorithm = client
-            .engine
-            .crypto_context()
-            .private_key_default_hash_algorithm()
-            .unwrap();
-
-        if !cr.supports_hash_algorithm(hash_algorithm) {
-            return Err(Error::CertificateError(
-                crate::CertificateError::UnsupportedHashAlgorithm(hash_algorithm),
-            )
-            .into());
-        }
-
-        debug!(
-            "Server supports CertificateVerify hash algorithm: {:?}",
-            hash_algorithm
-        );
+        let crypto = client.engine.crypto_context();
+        let signature = crypto.signature_algorithm().unwrap();
+        let certificate_type = if signature == crate::SignatureAlgorithm::RSA {
+            ClientCertificateType::RSA_SIGN
+        } else {
+            ClientCertificateType::ECDSA_SIGN
+        };
+        let algorithm = cr
+            .supported_signature_algorithms
+            .iter()
+            .find(|algorithm| {
+                algorithm.signature == signature
+                    && crypto
+                        .private_key_supported_hash_algorithms()
+                        .contains(&algorithm.hash)
+                    && cr.certificate_types.contains(&certificate_type)
+            })
+            .copied()
+            .ok_or(Error::CryptoError(
+                crate::CryptoError::SignatureAlgorithmNotOfferedByClient,
+            ))?;
 
         debug!("Received CertificateRequest; enabling client authentication path");
-        client.certificate_verify = true;
+        client.certificate_verify = Some(algorithm);
 
         Ok(Self::AwaitServerHelloDone)
     }
@@ -962,7 +966,7 @@ impl State {
             client.local_events.push_back(LocalEvent::PeerCert);
         }
 
-        if client.certificate_verify {
+        if client.certificate_verify.is_some() {
             Ok(Self::SendCertificate)
         } else {
             Ok(Self::SendClientKeyExchange)
@@ -987,7 +991,7 @@ impl State {
         trace!("Sending ClientKeyExchange");
 
         // Start/restart flight timer only if this flight did not start with Certificate
-        if !client.certificate_verify {
+        if client.certificate_verify.is_none() {
             client.engine.flight_begin(5);
         }
 
@@ -1011,7 +1015,7 @@ impl State {
         client.engine.transcript_hash(suite_hash, &mut buf);
         client.captured_session_hash = Some(buf);
 
-        if client.certificate_verify {
+        if client.certificate_verify.is_some() {
             Ok(Self::SendCertificateVerify)
         } else {
             Ok(Self::SendChangeCipherSpec)
@@ -1020,12 +1024,15 @@ impl State {
 
     fn send_certificate_verify(self, client: &mut Client) -> Result<Self, InternalError> {
         debug!("Sending CertificateVerify");
+        // unwrap: this state is only entered after selecting a CertificateVerify algorithm.
+        let algorithm = client.certificate_verify.unwrap();
 
         // Send the certificate verify message
-        client.engine.create_handshake(
-            MessageType::CertificateVerify,
-            handshake_create_certificate_verify,
-        )?;
+        client
+            .engine
+            .create_handshake(MessageType::CertificateVerify, |body, engine| {
+                handshake_create_certificate_verify(body, engine, algorithm)
+            })?;
 
         Ok(Self::SendChangeCipherSpec)
     }
@@ -1328,12 +1335,16 @@ fn handshake_create_client_hello(
 ) -> Result<(), Error> {
     let client_version = ProtocolVersion::DTLS1_2;
 
-    // Get cipher suites from config that are compatible with our key
+    // The client's certificate need not use the server's authentication algorithm.
     let cipher_suites: CipherSuiteVec = engine
         .config()
         .dtls12_cipher_suites()
         .map(|cs| cs.suite())
-        .filter(|suite| engine.crypto_context().is_cipher_suite_compatible(*suite))
+        .filter(|suite| {
+            engine
+                .crypto_context()
+                .is_client_cipher_suite_compatible(*suite)
+        })
         .take(Dtls12CipherSuite::supported().len())
         .collect();
 
@@ -1467,34 +1478,18 @@ fn resolve_psk(engine: &mut Engine) -> Result<Vec<u8>, Error> {
     Ok(identity)
 }
 
-fn handshake_create_certificate_verify(body: &mut Buf, engine: &mut Engine) -> Result<(), Error> {
-    // The hash algorithm to use is the default for the private key type, not
-    // the one negotiated to use with the selected cipher suite. I.e.
-    // if we negotiate ECDHE_ECDSA_AES256_GCM_SHA384, we are gogin to use
-    // SHA384 for the signature of the main crypto, but not for CertificateVerify
-    // where a private key using P256 curve means we use SHA256.
-    // unwrap: CertificateVerify only sent for certificate-based suites
-    let hash_alg = engine
-        .crypto_context()
-        .private_key_default_hash_algorithm()
-        .unwrap();
-    debug!("Using hash algorithm for signature: {:?}", hash_alg);
-
-    // Get the signature algorithm type
-    // unwrap: CertificateVerify only sent for certificate-based suites
-    let sig_alg = engine.crypto_context().signature_algorithm().unwrap();
-    debug!("Using signature algorithm: {:?}", sig_alg);
-
-    // Create the signature algorithm
-    let algorithm = SignatureAndHashAlgorithm::new(hash_alg, sig_alg);
-
+fn handshake_create_certificate_verify(
+    body: &mut Buf,
+    engine: &mut Engine,
+    algorithm: SignatureAndHashAlgorithm,
+) -> Result<(), Error> {
     let mut signature = engine.pop_buffer();
 
     // Sign all handshake messages
     let handshake_data = &engine.transcript;
     engine
         .crypto_context
-        .sign_data(handshake_data, hash_alg, &mut signature)
+        .sign_data(handshake_data, algorithm.hash, &mut signature)
         .map_err(Error::CryptoError)?;
 
     debug!("Generated signature size: {} bytes", signature.len());

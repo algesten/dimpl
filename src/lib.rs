@@ -15,7 +15,7 @@
 //! - **DTLS 1.0**
 //! - **Async** (the crate is Sans‑IO and event‑loop agnostic)
 //! - **no_std** (at least not without allocation)
-//! - **RSA**
+//! - **RSA key transport** (RSA authentication is supported in DTLS 1.2)
 //! - **DHE**
 //!
 //! ## Version selection
@@ -33,6 +33,8 @@
 //!   - `ECDHE_ECDSA_AES256_GCM_SHA384`
 //!   - `ECDHE_ECDSA_AES128_GCM_SHA256`
 //!   - `ECDHE_ECDSA_CHACHA20_POLY1305_SHA256`
+//!   - `ECDHE_RSA_AES256_GCM_SHA384`
+//!   - `ECDHE_RSA_AES128_GCM_SHA256`
 //! - **PSK cipher suites (TLS 1.2 over DTLS)**
 //!   - `PSK_AES128_CCM_8`
 //!   - `ECDHE_PSK_CHACHA20_POLY1305_SHA256`
@@ -45,8 +47,10 @@
 //! - **Post-quantum key exchange**: Both built-in providers support X25519MLKEM768 for DTLS 1.3.
 //!   Explicit DTLS 1.3 clients send their preferred share immediately, fragmenting the ClientHello as needed.
 //!   Auto clients send a classical share and offer the hybrid group for HelloRetryRequest.
-//!   Servers prefer the hybrid group when both peers support it. Certificate signatures remain ECDSA.
-//! - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384
+//!   Servers prefer the hybrid group when both peers support it. DTLS 1.3 authentication remains ECDSA.
+//! - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384;
+//!   RSA PKCS#1 v1.5 with SHA-256/SHA-384 and 2048-8192-bit keys (DTLS 1.2 only).
+//!   RSA certificates and private keys must be supplied by the caller; built-in generation remains ECDSA.
 //! - **DTLS‑SRTP**: Exports keying material for `SRTP_AEAD_AES_256_GCM`,
 //!   `SRTP_AEAD_AES_128_GCM`, and `SRTP_AES128_CM_SHA1_80` ([RFC 5764], [RFC 7714]).
 //! - **Extended Master Secret** ([RFC 7627]) is negotiated and enforced (DTLS 1.2).

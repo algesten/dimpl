@@ -131,9 +131,11 @@
 //!
 //! For DTLS 1.2, implementations must support:
 //!
-//! - **Cipher suites**: ECDHE_ECDSA with AES-128-GCM, AES-256-GCM, or CHACHA20_POLY1305
+//! - **Cipher suites**: ECDHE_ECDSA with AES-128-GCM, AES-256-GCM, or CHACHA20_POLY1305;
+//!   ECDHE_RSA with AES-128-GCM or AES-256-GCM (DTLS 1.2)
 //! - **Key exchange**: ECDHE with X25519, P-256, or P-384 curves
-//! - **Signatures**: ECDSA with P-256/SHA-256 or P-384/SHA-384
+//! - **Signatures**: ECDSA with P-256/SHA-256 or P-384/SHA-384;
+//!   RSA PKCS#1 v1.5 with SHA-256 or SHA-384 (DTLS 1.2)
 //! - **Hash**: SHA-256 and SHA-384
 //! - **HMAC**: HMAC-SHA256 and HMAC-SHA384 (used for PRF, HKDF, and cookies)
 //!
