@@ -1,3 +1,5 @@
+#![cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
+
 #[path = "../ossl/mod.rs"]
 mod ossl_helper;
 

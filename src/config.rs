@@ -508,12 +508,15 @@ impl ConfigBuilder {
     /// ```
     /// use dimpl::{Config, SrtpProfile};
     ///
+    /// # #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
+    /// # {
     /// let config = Config::builder()
     ///     .srtp_profiles(&[
     ///         SrtpProfile::AEAD_AES_256_GCM,
     ///         SrtpProfile::AES128_CM_SHA1_80,
     ///     ])
     ///     .build()?;
+    /// # }
     /// # Ok::<(), dimpl::Error>(())
     /// ```
     pub fn srtp_profiles(mut self, profiles: &[SrtpProfile]) -> Self {
@@ -776,7 +779,7 @@ impl fmt::Debug for ConfigBuilder {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "rust-crypto")))]
 mod tests {
     use super::*;
 

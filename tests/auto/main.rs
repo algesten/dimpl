@@ -1,3 +1,5 @@
+#![cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
+
 mod common;
 mod cross_matrix;
 #[cfg(feature = "rcgen")]

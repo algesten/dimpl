@@ -235,7 +235,7 @@ impl rcgen::SigningKey for ProviderSigner {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "rust-crypto")))]
 mod tests {
     use super::*;
 

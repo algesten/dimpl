@@ -1524,7 +1524,11 @@ impl LocalEvent {
     }
 }
 
-#[cfg(all(test, feature = "rcgen"))]
+#[cfg(all(
+    test,
+    feature = "rcgen",
+    any(feature = "aws-lc-rs", feature = "rust-crypto")
+))]
 mod tests {
     use std::sync::Arc;
 

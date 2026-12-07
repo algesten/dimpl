@@ -1,3 +1,5 @@
+#![cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
+
 #[cfg(not(windows))]
 #[path = "../wolfssl/mod.rs"]
 mod wolfssl_helper;

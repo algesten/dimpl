@@ -25,6 +25,10 @@ jobs:
           - os: ubuntu-latest
             rust: stable
             feature: ""
+          # rcgen can also be used with a caller-provided crypto backend.
+          - os: ubuntu-latest
+            rust: stable
+            feature: "rcgen"
           # Cover other platforms once using the default feature set.
           - os: macos-latest
             rust: stable
