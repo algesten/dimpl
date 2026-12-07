@@ -4,11 +4,10 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dimpl::crypto::{Buf, CryptoProvider, Dtls12CipherSuite, HashAlgorithm, SignatureAlgorithm};
+use dimpl::crypto::{CryptoProvider, Dtls12CipherSuite, HashAlgorithm, SignatureAlgorithm};
 use dimpl::{Config, Dtls, Output};
 
-use super::common::drain_outputs;
-use crate::ossl_helper::{DtlsCertOptions, DtlsEvent, DtlsPKeyType, OsslDtlsCert};
+use crate::ossl_helper::{DtlsCertOptions, DtlsEvent, DtlsPKeyType, OsslDtlsCert, OsslDtlsImpl};
 
 const GROUPS_PREFER_X25519: &str = "X25519:P-256:P-384";
 const NAMED_GROUP_X25519: u16 = 0x001D;
@@ -75,8 +74,14 @@ fn dtls12_all_cipher_suites() {
 
             run_dimpl_client_vs_ossl_server_for_suite(&provider, suite, false);
 
-            eprintln!("Testing suite (ossl client ↔️ dimpl server): {:?}", suite);
-            run_ossl_client_vs_dimpl_server_for_suite(&provider, suite);
+            if suite.signature_algorithm() == Some(SignatureAlgorithm::ECDSA) {
+                eprintln!("Testing suite (ossl client ↔️ dimpl server): {:?}", suite);
+                run_ossl_client_vs_dimpl_server_for_suite(
+                    &provider,
+                    suite,
+                    DtlsPKeyType::EcDsaP256,
+                );
+            }
         }
     }
 }
@@ -106,17 +111,14 @@ fn run_dimpl_client_vs_ossl_server_for_suite(
     suite: Dtls12CipherSuite,
     auto: bool,
 ) {
-    // Generate certificates for both client and server matching the suite's signature algorithm
+    // The local identity stays ECDSA even when the server authenticates with RSA.
     let pkey_type = match suite.signature_algorithm() {
         Some(SignatureAlgorithm::ECDSA) => DtlsPKeyType::EcDsaP256,
         Some(SignatureAlgorithm::RSA) => DtlsPKeyType::Rsa2048,
         _ => panic!("Unsupported signature algorithm in suite: {:?}", suite),
     };
 
-    let client_cert = OsslDtlsCert::new(DtlsCertOptions {
-        common_name: "WebRTC".into(),
-        pkey_type: pkey_type.clone(),
-    });
+    let client_cert = OsslDtlsCert::new(DtlsCertOptions::default());
 
     let server_cert = OsslDtlsCert::new(DtlsCertOptions {
         common_name: "WebRTC".into(),
@@ -208,6 +210,7 @@ fn run_dimpl_client_vs_ossl_server_for_suite(
         "Server should connect for suite {:?}",
         suite
     );
+    assert_bidirectional_data(&mut client, &mut server);
     assert_eq!(
         server_kx_group,
         Some(NAMED_GROUP_X25519),
@@ -216,21 +219,15 @@ fn run_dimpl_client_vs_ossl_server_for_suite(
     );
 }
 
-fn run_ossl_client_vs_dimpl_server_for_suite(provider: &CryptoProvider, suite: Dtls12CipherSuite) {
-    // Generate certificates for both ends
-    let pkey_type = match suite.signature_algorithm() {
-        Some(SignatureAlgorithm::ECDSA) => DtlsPKeyType::EcDsaP256,
-        Some(SignatureAlgorithm::RSA) => DtlsPKeyType::Rsa2048,
-        _ => panic!("Unsupported signature algorithm in suite: {:?}", suite),
-    };
-
-    let server_cert = OsslDtlsCert::new(DtlsCertOptions {
-        common_name: "WebRTC".into(),
-        pkey_type: pkey_type.clone(),
-    });
+fn run_ossl_client_vs_dimpl_server_for_suite(
+    provider: &CryptoProvider,
+    suite: Dtls12CipherSuite,
+    client_key_type: DtlsPKeyType,
+) {
+    let server_cert = OsslDtlsCert::new(DtlsCertOptions::default());
     let client_cert = OsslDtlsCert::new(DtlsCertOptions {
         common_name: "WebRTC".into(),
-        pkey_type,
+        pkey_type: client_key_type,
     });
 
     // OpenSSL DTLS client
@@ -326,12 +323,38 @@ fn run_ossl_client_vs_dimpl_server_for_suite(provider: &CryptoProvider, suite: D
         "Client should connect for suite {:?}",
         suite
     );
+    assert_bidirectional_data(&mut server, &mut ossl_client);
     assert_eq!(
         server_kx_group,
         Some(NAMED_GROUP_X25519),
         "dimpl server should negotiate X25519 for suite {:?}",
         suite
     );
+}
+
+fn assert_bidirectional_data(local: &mut Dtls, peer: &mut OsslDtlsImpl) {
+    local
+        .send_application_data(b"from dimpl")
+        .expect("send data");
+    let output = super::common::drain_outputs(local);
+    let mut events = VecDeque::new();
+    for packet in output.packets {
+        assert!(packet.len() <= 256, "configured MTU");
+        peer.handle_receive(&packet, &mut events)
+            .expect("peer receives data");
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, DtlsEvent::Data(data) if data == b"from dimpl"))
+    );
+    peer.handle_input(b"from OpenSSL").expect("peer sends data");
+    let mut received = Vec::new();
+    while let Some(packet) = peer.poll_datagram() {
+        local.handle_packet(&packet).expect("receive data");
+        received.extend(super::common::drain_outputs(local).app_data);
+    }
+    assert_eq!(received, [b"from OpenSSL"]);
 }
 
 #[test]
@@ -346,108 +369,20 @@ fn dtls12_rsa_auto_client_fallback() {
     }
 }
 
-fn certificate(cert: &OsslDtlsCert) -> dimpl::DtlsCertificate {
-    dimpl::DtlsCertificate {
-        certificate: cert.x509.to_der().expect("certificate DER"),
-        private_key: cert.pkey.private_key_to_pkcs8().expect("private key DER"),
-    }
-}
-
 #[test]
-fn dtls12_rsa_cross_provider_mixed_authentication_and_data() {
-    let rsa = OsslDtlsCert::new(DtlsCertOptions {
-        pkey_type: DtlsPKeyType::Rsa2048,
-        ..Default::default()
-    });
-    let ecdsa = OsslDtlsCert::new(DtlsCertOptions::default());
-    for client_provider in providers() {
-        for server_provider in providers() {
-            for suite in [
-                Dtls12CipherSuite::ECDHE_RSA_AES256_GCM_SHA384,
-                Dtls12CipherSuite::ECDHE_RSA_AES128_GCM_SHA256,
-            ] {
-                for group in [
-                    dimpl::NamedGroup::X25519,
-                    dimpl::NamedGroup::Secp256r1,
-                    dimpl::NamedGroup::Secp384r1,
-                ] {
-                    for client_cert in [&rsa, &ecdsa] {
-                        let config = |provider: &CryptoProvider| {
-                            Arc::new(
-                                Config::builder()
-                                    .with_crypto_provider(provider.clone())
-                                    .dtls12_cipher_suites(&[suite])
-                                    .kx_groups(&[group])
-                                    .require_client_certificate(true)
-                                    .mtu(256)
-                                    .build()
-                                    .expect("RSA config"),
-                            )
-                        };
-                        let now = Instant::now();
-                        let mut peers = [
-                            Dtls::new_12(config(&client_provider), certificate(client_cert), now),
-                            Dtls::new_12(config(&server_provider), certificate(&rsa), now),
-                        ];
-                        peers[0].set_active(true);
-                        peers[1].set_active(false);
-                        peers[1].handle_timeout(now).expect("initialize server");
-                        drain_outputs(&mut peers[1]);
-                        peers[0].handle_timeout(now).expect("start handshake");
-                        let states = exchange(&mut peers);
-                        assert!(states.iter().all(|s| s.connected
-                            && s.peer_cert.is_some()
-                            && s.keying_material.is_some()));
-                        assert_eq!(states[0].keying_material, states[1].keying_material);
-                        peers[0]
-                            .send_application_data(b"client RSA suite")
-                            .expect("client sends data");
-                        peers[1]
-                            .send_application_data(b"server RSA suite")
-                            .expect("server sends data");
-                        let states = exchange(&mut peers);
-                        assert_eq!(states[0].app_data, [b"server RSA suite"]);
-                        assert_eq!(states[1].app_data, [b"client RSA suite"]);
-                    }
-                }
-            }
+fn dtls12_ecdsa_server_accepts_rsa_client_identity() {
+    for provider in providers() {
+        for suite in [
+            Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256,
+            Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384,
+        ] {
+            run_ossl_client_vs_dimpl_server_for_suite(&provider, suite, DtlsPKeyType::Rsa2048);
         }
     }
 }
 
-fn exchange(peers: &mut [Dtls; 2]) -> [super::common::DrainedOutputs; 2] {
-    let mut states: [super::common::DrainedOutputs; 2] = Default::default();
-    let mut pending = VecDeque::new();
-    let mut next = VecDeque::from([0, 1]);
-    for _ in 0..1000 {
-        while let Some(index) = next.pop_front() {
-            let output = drain_outputs(&mut peers[index]);
-            states[index].connected |= output.connected;
-            if output.peer_cert.is_some() {
-                states[index].peer_cert = output.peer_cert;
-            }
-            if output.keying_material.is_some() {
-                states[index].keying_material = output.keying_material;
-            }
-            states[index].app_data.extend(output.app_data);
-            for packet in output.packets {
-                assert!(packet.len() <= 256, "configured MTU");
-                pending.push_back((1 - index, packet));
-            }
-        }
-        let Some((index, packet)) = pending.pop_front() else {
-            return states;
-        };
-        peers[index]
-            .handle_packet(&packet)
-            .expect("receive handshake or data");
-        next.push_back(index);
-    }
-    panic!("RSA exchange did not settle");
-}
-
 #[test]
-fn rsa_signatures_key_formats_and_rejection() {
+fn rsa_peer_verification_and_local_identity_rejection() {
     let cert = OsslDtlsCert::new(DtlsCertOptions {
         pkey_type: DtlsPKeyType::Rsa2048,
         ..Default::default()
@@ -466,92 +401,82 @@ fn rsa_signatures_key_formats_and_rejection() {
             cert.pkey.private_key_to_pkcs8().expect("PKCS8 DER"),
             cert.pkey.private_key_to_pem_pkcs8().expect("PKCS8 PEM"),
         ] {
-            let mut signer = provider
-                .key_provider
-                .load_private_key(&key)
-                .expect("load RSA key");
-            let mut signature = Buf::new();
-            for hash in [HashAlgorithm::SHA256, HashAlgorithm::SHA384] {
-                signer
-                    .sign(b"RSA handshake", hash, &mut signature)
-                    .expect("RSA sign");
-                let cert_der = cert.x509.to_der().expect("certificate DER");
-                let verify = |cert: &[u8], data: &[u8], signature: &[u8], alg| {
-                    provider
-                        .signature_verification
-                        .verify_signature(cert, data, signature, hash, alg)
-                };
+            assert_eq!(
+                provider
+                    .key_provider
+                    .load_private_key(&key)
+                    .expect_err("RSA identity is unsupported"),
+                dimpl::CryptoError::InvalidPrivateKey,
+            );
+        }
+        for hash in [HashAlgorithm::SHA256, HashAlgorithm::SHA384] {
+            let digest = if hash == HashAlgorithm::SHA256 {
+                openssl::hash::MessageDigest::sha256()
+            } else {
+                openssl::hash::MessageDigest::sha384()
+            };
+            let mut signer =
+                openssl::sign::Signer::new(digest, &cert.pkey).expect("OpenSSL signer");
+            signer.update(b"RSA handshake").expect("hash message");
+            let mut signature = signer.sign_to_vec().expect("RSA peer signature");
+            let cert_der = cert.x509.to_der().expect("certificate DER");
+            let verify = |cert: &[u8], data: &[u8], signature: &[u8], alg| {
+                provider
+                    .signature_verification
+                    .verify_signature(cert, data, signature, hash, alg)
+            };
+            verify(
+                &cert_der,
+                b"RSA handshake",
+                &signature,
+                SignatureAlgorithm::RSA,
+            )
+            .expect("verify RSA");
+            assert!(
+                verify(
+                    &cert_der,
+                    b"tampered handshake",
+                    &signature,
+                    SignatureAlgorithm::RSA
+                )
+                .is_err()
+            );
+            assert!(
                 verify(
                     &cert_der,
                     b"RSA handshake",
                     &signature,
-                    SignatureAlgorithm::RSA,
+                    SignatureAlgorithm::ECDSA
                 )
-                .expect("verify RSA");
-                let digest = if hash == HashAlgorithm::SHA256 {
-                    openssl::hash::MessageDigest::sha256()
-                } else {
-                    openssl::hash::MessageDigest::sha384()
-                };
-                let mut verifier =
-                    openssl::sign::Verifier::new(digest, &cert.pkey).expect("OpenSSL verifier");
-                verifier.update(b"RSA handshake").expect("hash message");
-                assert!(
-                    verifier
-                        .verify(&signature)
-                        .expect("OpenSSL RSA verification")
-                );
-                assert!(
-                    verify(
-                        &cert_der,
-                        b"tampered handshake",
-                        &signature,
-                        SignatureAlgorithm::RSA
-                    )
-                    .is_err()
-                );
-                assert!(
-                    verify(
-                        &cert_der,
-                        b"RSA handshake",
-                        &signature,
-                        SignatureAlgorithm::ECDSA
-                    )
-                    .is_err()
-                );
-                assert!(
-                    verify(
-                        &ec.x509.to_der().expect("EC cert"),
-                        b"RSA handshake",
-                        &signature,
-                        SignatureAlgorithm::RSA
-                    )
-                    .is_err()
-                );
-                signature[0] ^= 1;
-                assert!(
-                    verify(
-                        &cert_der,
-                        b"RSA handshake",
-                        &signature,
-                        SignatureAlgorithm::RSA
-                    )
-                    .is_err()
-                );
-                assert!(
-                    verify(
-                        &cert_der,
-                        b"RSA handshake",
-                        &signature[..signature.len() - 1],
-                        SignatureAlgorithm::RSA
-                    )
-                    .is_err()
-                );
-            }
+                .is_err()
+            );
             assert!(
-                signer
-                    .sign(b"RSA handshake", HashAlgorithm::SHA1, &mut signature)
-                    .is_err()
+                verify(
+                    &ec.x509.to_der().expect("EC cert"),
+                    b"RSA handshake",
+                    &signature,
+                    SignatureAlgorithm::RSA
+                )
+                .is_err()
+            );
+            signature[0] ^= 1;
+            assert!(
+                verify(
+                    &cert_der,
+                    b"RSA handshake",
+                    &signature,
+                    SignatureAlgorithm::RSA
+                )
+                .is_err()
+            );
+            assert!(
+                verify(
+                    &cert_der,
+                    b"RSA handshake",
+                    &signature[..signature.len() - 1],
+                    SignatureAlgorithm::RSA
+                )
+                .is_err()
             );
         }
     }

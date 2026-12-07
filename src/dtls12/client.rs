@@ -72,8 +72,8 @@ pub struct Client {
     /// Buffer for defragmenting handshakes
     defragment_buffer: Buf,
 
-    /// Signature selected for the requested CertificateVerify.
-    certificate_verify: Option<SignatureAndHashAlgorithm>,
+    /// Whether we requested a CertificateVerify
+    certificate_verify: bool,
 
     /// Captured session hash for Extended Master Secret (RFC 7627)
     /// This is captured after ServerHelloDone to include the correct handshake messages
@@ -114,7 +114,7 @@ impl Client {
             server_random: None,
             server_certificates: Vec::with_capacity(3),
             defragment_buffer,
-            certificate_verify: None,
+            certificate_verify: false,
             captured_session_hash: None,
             last_now: now,
             local_events: VecDeque::new(),
@@ -173,7 +173,7 @@ impl Client {
             server_random: None,
             server_certificates: Vec::with_capacity(3),
             defragment_buffer,
-            certificate_verify: None,
+            certificate_verify: false,
             captured_session_hash: None,
             last_now: now,
             local_events: VecDeque::new(),
@@ -902,28 +902,22 @@ impl State {
         // unwrap: CertificateRequest only received for certificate-based suites
         let crypto = client.engine.crypto_context();
         let signature = crypto.signature_algorithm().unwrap();
-        let certificate_type = if signature == crate::SignatureAlgorithm::RSA {
-            ClientCertificateType::RSA_SIGN
-        } else {
-            ClientCertificateType::ECDSA_SIGN
-        };
-        let algorithm = cr
-            .supported_signature_algorithms
-            .iter()
-            .find(|algorithm| {
-                algorithm.signature == signature
-                    && crypto
-                        .private_key_supported_hash_algorithms()
-                        .contains(&algorithm.hash)
-                    && cr.certificate_types.contains(&certificate_type)
-            })
-            .copied()
-            .ok_or(Error::CryptoError(
+        // unwrap: certificate mode always has a signing key and its default hash.
+        let hash = crypto.private_key_default_hash_algorithm().unwrap();
+        let algorithm = SignatureAndHashAlgorithm::new(hash, signature);
+        if !cr
+            .certificate_types
+            .contains(&ClientCertificateType::ECDSA_SIGN)
+            || !cr.supported_signature_algorithms.contains(&algorithm)
+        {
+            return Err(Error::CryptoError(
                 crate::CryptoError::SignatureAlgorithmNotOfferedByClient,
-            ))?;
+            )
+            .into());
+        }
 
         debug!("Received CertificateRequest; enabling client authentication path");
-        client.certificate_verify = Some(algorithm);
+        client.certificate_verify = true;
 
         Ok(Self::AwaitServerHelloDone)
     }
@@ -966,7 +960,7 @@ impl State {
             client.local_events.push_back(LocalEvent::PeerCert);
         }
 
-        if client.certificate_verify.is_some() {
+        if client.certificate_verify {
             Ok(Self::SendCertificate)
         } else {
             Ok(Self::SendClientKeyExchange)
@@ -991,7 +985,7 @@ impl State {
         trace!("Sending ClientKeyExchange");
 
         // Start/restart flight timer only if this flight did not start with Certificate
-        if client.certificate_verify.is_none() {
+        if !client.certificate_verify {
             client.engine.flight_begin(5);
         }
 
@@ -1015,7 +1009,7 @@ impl State {
         client.engine.transcript_hash(suite_hash, &mut buf);
         client.captured_session_hash = Some(buf);
 
-        if client.certificate_verify.is_some() {
+        if client.certificate_verify {
             Ok(Self::SendCertificateVerify)
         } else {
             Ok(Self::SendChangeCipherSpec)
@@ -1024,15 +1018,11 @@ impl State {
 
     fn send_certificate_verify(self, client: &mut Client) -> Result<Self, InternalError> {
         debug!("Sending CertificateVerify");
-        // unwrap: this state is only entered after selecting a CertificateVerify algorithm.
-        let algorithm = client.certificate_verify.unwrap();
-
         // Send the certificate verify message
-        client
-            .engine
-            .create_handshake(MessageType::CertificateVerify, |body, engine| {
-                handshake_create_certificate_verify(body, engine, algorithm)
-            })?;
+        client.engine.create_handshake(
+            MessageType::CertificateVerify,
+            handshake_create_certificate_verify,
+        )?;
 
         Ok(Self::SendChangeCipherSpec)
     }
@@ -1478,11 +1468,13 @@ fn resolve_psk(engine: &mut Engine) -> Result<Vec<u8>, Error> {
     Ok(identity)
 }
 
-fn handshake_create_certificate_verify(
-    body: &mut Buf,
-    engine: &mut Engine,
-    algorithm: SignatureAndHashAlgorithm,
-) -> Result<(), Error> {
+fn handshake_create_certificate_verify(body: &mut Buf, engine: &mut Engine) -> Result<(), Error> {
+    let crypto = engine.crypto_context();
+    // unwrap: CertificateVerify is only sent in certificate mode.
+    let algorithm = SignatureAndHashAlgorithm::new(
+        crypto.private_key_default_hash_algorithm().unwrap(),
+        crypto.signature_algorithm().unwrap(),
+    );
     let mut signature = engine.pop_buffer();
 
     // Sign all handshake messages

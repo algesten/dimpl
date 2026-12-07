@@ -1585,30 +1585,30 @@ mod tests {
     }
 
     #[test]
-    fn rsa_server_signature_respects_client_algorithms() {
-        let rsa_sha384 =
-            SignatureAndHashAlgorithm::new(HashAlgorithm::SHA384, SignatureAlgorithm::RSA);
+    fn server_signature_respects_client_algorithms() {
+        let ecdsa_sha384 =
+            SignatureAndHashAlgorithm::new(HashAlgorithm::SHA384, SignatureAlgorithm::ECDSA);
         let mut client = SignatureAndHashAlgorithmVec::new();
-        client.push(rsa_sha384);
+        client.push(ecdsa_sha384);
         assert_eq!(
             select_ske_signature_algorithm(
                 Some(&client),
-                SignatureAlgorithm::RSA,
+                SignatureAlgorithm::ECDSA,
                 HashAlgorithm::SHA256,
                 &[HashAlgorithm::SHA256, HashAlgorithm::SHA384],
             )
-            .expect("select offered RSA hash"),
-            rsa_sha384,
+            .expect("select offered ECDSA hash"),
+            ecdsa_sha384,
         );
         client.clear();
         client.push(SignatureAndHashAlgorithm::new(
             HashAlgorithm::SHA256,
-            SignatureAlgorithm::ECDSA,
+            SignatureAlgorithm::RSA,
         ));
         assert_eq!(
             select_ske_signature_algorithm(
                 Some(&client),
-                SignatureAlgorithm::RSA,
+                SignatureAlgorithm::ECDSA,
                 HashAlgorithm::SHA256,
                 &[HashAlgorithm::SHA256, HashAlgorithm::SHA384],
             ),
