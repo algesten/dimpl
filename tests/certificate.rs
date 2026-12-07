@@ -59,7 +59,7 @@ fn generated_certificates_reload_and_verify() {
                 !serial.is_empty() && serial.len() <= 16,
                 "{context}: serial {serial:?}"
             );
-            // valid from a day before it was made, until a year after
+            // valid from generation until one year after
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("clock after 1970")
@@ -68,10 +68,7 @@ fn generated_certificates_reload_and_verify() {
             let day = 24 * 60 * 60;
             let from = now - validity.not_before.timestamp();
             let until = validity.not_after.timestamp() - now;
-            assert!(
-                (day - 60..=day + 60).contains(&from),
-                "{context}: from {from}"
-            );
+            assert!((-60..=60).contains(&from), "{context}: from {from}");
             assert!(
                 (365 * day - 60..=365 * day + 60).contains(&until),
                 "{context}: until {until}"

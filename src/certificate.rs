@@ -64,8 +64,7 @@ pub fn generate_self_signed_certificate() -> Result<DtlsCertificate, Certificate
 /// Generate a self-signed certificate for DTLS with a given crypto provider and signature scheme
 ///
 /// The provider generates the key, draws the serial number and signs the certificate. The
-/// certificate is valid from a day before it is made, so peers whose clocks run behind accept
-/// it, until a year after, with the subject `CN=DTLS Peer, O=DTLS`.
+/// certificate is valid for one year from generation, with the subject `CN=DTLS Peer, O=DTLS`.
 ///
 /// The scheme is that of the certificate's key, for its own signature and for the handshake
 /// signatures made with it. It is independent of the key exchange groups. Supported:
@@ -122,10 +121,8 @@ pub fn generate_self_signed_certificate_with(
     // Configure as end entity certificate (not a CA)
     params.is_ca = IsCa::NoCa;
 
-    // Valid from a day ago, so a peer whose clock runs behind ours doesn't reject it as not yet
-    // valid, until a year from now.
     let now = OffsetDateTime::now_utc();
-    params.not_before = now - Duration::days(1);
+    params.not_before = now;
     params.not_after = now + Duration::days(365);
 
     // Serial number: must be unique for Firefox compatibility, not only across all certificates
