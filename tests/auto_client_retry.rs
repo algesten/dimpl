@@ -1,4 +1,4 @@
-#![cfg(feature = "rcgen")]
+#![cfg(all(feature = "rcgen", any(feature = "aws-lc-rs", feature = "rust-crypto")))]
 
 use std::sync::Arc;
 use std::time::Instant;

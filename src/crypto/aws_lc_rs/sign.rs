@@ -3,6 +3,7 @@
 use std::str;
 
 use aws_lc_rs::signature::ECDSA_P384_SHA384_ASN1_SIGNING;
+use aws_lc_rs::signature::KeyPair;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA384_ASN1};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, UnparsedPublicKey};
 use aws_lc_rs::signature::{ECDSA_P384_SHA256_ASN1, ECDSA_P384_SHA384_ASN1};
@@ -11,10 +12,11 @@ use der::{Decode, Encode};
 use spki::ObjectIdentifier;
 use x509_cert::Certificate as X509Certificate;
 
-use super::super::{KeyProvider, SignatureVerifier, SigningKey, check_verify_scheme};
+use super::super::check_verify_scheme;
+use super::super::{GeneratedSigningKey, KeyProvider, SignatureVerifier, SigningKey};
 use super::super::{OID_P256, OID_P384};
 use crate::buffer::Buf;
-use crate::types::{HashAlgorithm, NamedGroup, SignatureAlgorithm};
+use crate::types::{HashAlgorithm, NamedGroup, SignatureAlgorithm, SignatureScheme};
 use crate::{CryptoError, CryptoOperation};
 
 /// ECDSA signing key implementation.
@@ -86,6 +88,26 @@ impl SigningKey for EcdsaSigningKey {
 pub(super) struct AwsLcKeyProvider;
 
 impl KeyProvider for AwsLcKeyProvider {
+    fn generate_signing_key(
+        &self,
+        scheme: SignatureScheme,
+    ) -> Result<GeneratedSigningKey, CryptoError> {
+        let algorithm = match scheme {
+            SignatureScheme::ECDSA_SECP256R1_SHA256 => &ECDSA_P256_SHA256_ASN1_SIGNING,
+            SignatureScheme::ECDSA_SECP384R1_SHA384 => &ECDSA_P384_SHA384_ASN1_SIGNING,
+            _ => return Err(CryptoError::UnsupportedSigningKeyScheme(scheme)),
+        };
+        let failed = |_| CryptoError::OperationFailed(CryptoOperation::GenerateSigningKey);
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).map_err(failed)?;
+        let key_pair = EcdsaKeyPair::from_pkcs8(algorithm, pkcs8.as_ref())
+            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateSigningKey))?;
+        Ok(GeneratedSigningKey {
+            private_key: pkcs8.as_ref().to_vec(),
+            public_key: key_pair.public_key().as_ref().to_vec(),
+        })
+    }
+
     fn load_private_key(&self, key_der: &[u8]) -> Result<Box<dyn SigningKey>, CryptoError> {
         // Try PKCS#8 DER format first (most common)
         if let Ok(key_pair) = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key_der) {
@@ -289,6 +311,68 @@ mod tests {
                 hash: HashAlgorithm::SHA256,
                 group: NamedGroup::Secp256r1,
             }
+        );
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+
+    #[test]
+    fn generated_keys_load_and_sign_for_their_public_key() {
+        for (scheme, verification, hash, point_len) in [
+            (
+                SignatureScheme::ECDSA_SECP256R1_SHA256,
+                &ECDSA_P256_SHA256_ASN1,
+                HashAlgorithm::SHA256,
+                65,
+            ),
+            (
+                SignatureScheme::ECDSA_SECP384R1_SHA384,
+                &ECDSA_P384_SHA384_ASN1,
+                HashAlgorithm::SHA384,
+                97,
+            ),
+        ] {
+            let generated = AwsLcKeyProvider
+                .generate_signing_key(scheme)
+                .expect("generate key");
+            assert_eq!(generated.public_key.len(), point_len);
+            assert_eq!(generated.public_key[0], 0x04, "uncompressed point");
+
+            let mut key = AwsLcKeyProvider
+                .load_private_key(&generated.private_key)
+                .expect("load generated key");
+            assert_eq!(key.hash_algorithm(), hash);
+            let mut signature = Buf::new();
+            key.sign(b"message", hash, &mut signature).expect("sign");
+            UnparsedPublicKey::new(verification, &generated.public_key)
+                .verify(b"message", &signature)
+                .expect("signature verifies");
+        }
+    }
+
+    #[test]
+    fn generated_keys_differ() {
+        let scheme = SignatureScheme::ECDSA_SECP256R1_SHA256;
+        let a = AwsLcKeyProvider
+            .generate_signing_key(scheme)
+            .expect("generate key");
+        let b = AwsLcKeyProvider
+            .generate_signing_key(scheme)
+            .expect("generate key");
+        assert_ne!(a.public_key, b.public_key);
+    }
+
+    #[test]
+    fn other_schemes_are_unsupported() {
+        let scheme = SignatureScheme::ED25519;
+        assert_eq!(
+            AwsLcKeyProvider
+                .generate_signing_key(scheme)
+                .expect_err("unsupported scheme"),
+            CryptoError::UnsupportedSigningKeyScheme(scheme)
         );
     }
 }

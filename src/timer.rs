@@ -187,7 +187,7 @@ pub fn deadline(now: Instant, mut delay: Duration) -> Instant {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "rust-crypto")))]
 mod test {
     use super::*;
 

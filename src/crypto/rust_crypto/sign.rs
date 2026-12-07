@@ -6,15 +6,17 @@ use der::{Decode, Encode};
 use ecdsa::{Signature, SigningKey, VerifyingKey};
 use p256::NistP256;
 use p384::NistP384;
-use pkcs8::DecodePrivateKey;
+use p384::elliptic_curve::Generate;
+use pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use spki::ObjectIdentifier;
 use x509_cert::Certificate as X509Certificate;
 
+use super::super::SigningKey as SigningKeyTrait;
 use super::super::check_verify_scheme;
-use super::super::{KeyProvider, SignatureVerifier, SigningKey as SigningKeyTrait};
+use super::super::{GeneratedSigningKey, KeyProvider, SignatureVerifier};
 use super::super::{OID_P256, OID_P384};
 use crate::buffer::Buf;
-use crate::types::{HashAlgorithm, NamedGroup, SignatureAlgorithm};
+use crate::types::{HashAlgorithm, NamedGroup, SignatureAlgorithm, SignatureScheme};
 use crate::{CryptoError, CryptoOperation};
 
 /// ECDSA signing key implementation.
@@ -111,7 +113,33 @@ impl SigningKeyTrait for EcdsaSigningKey {
 #[derive(Debug)]
 pub(super) struct RustCryptoKeyProvider;
 
+/// Generates a key on one curve with the system's generator, like the key
+/// exchange groups' ephemeral keys.
+macro_rules! generate_signing_key {
+    ($curve:ty) => {{
+        let key = SigningKey::<$curve>::generate();
+        let private_key = key
+            .to_pkcs8_der()
+            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateSigningKey))?;
+        Ok(GeneratedSigningKey {
+            private_key: private_key.as_bytes().to_vec(),
+            public_key: key.verifying_key().to_sec1_point(false).as_bytes().to_vec(),
+        })
+    }};
+}
+
 impl KeyProvider for RustCryptoKeyProvider {
+    fn generate_signing_key(
+        &self,
+        scheme: SignatureScheme,
+    ) -> Result<GeneratedSigningKey, CryptoError> {
+        match scheme {
+            SignatureScheme::ECDSA_SECP256R1_SHA256 => generate_signing_key!(NistP256),
+            SignatureScheme::ECDSA_SECP384R1_SHA384 => generate_signing_key!(NistP384),
+            _ => Err(CryptoError::UnsupportedSigningKeyScheme(scheme)),
+        }
+    }
+
     fn load_private_key(&self, key_der: &[u8]) -> Result<Box<dyn SigningKeyTrait>, CryptoError> {
         // Try PKCS#8 DER format first (most common)
         if let Ok(key) = SigningKey::<NistP256>::from_pkcs8_der(key_der) {
@@ -325,6 +353,78 @@ mod tests {
                 hash: HashAlgorithm::SHA256,
                 group: NamedGroup::Secp256r1,
             }
+        );
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use ecdsa::signature::Verifier;
+
+    use super::*;
+
+    fn sign(generated: &GeneratedSigningKey, hash: HashAlgorithm) -> Buf {
+        let mut key = RustCryptoKeyProvider
+            .load_private_key(&generated.private_key)
+            .expect("load generated key");
+        assert_eq!(key.hash_algorithm(), hash);
+        let mut signature = Buf::new();
+        key.sign(b"message", hash, &mut signature).expect("sign");
+        signature
+    }
+
+    #[test]
+    fn generated_p256_key_loads_and_signs_for_its_public_key() {
+        let generated = RustCryptoKeyProvider
+            .generate_signing_key(SignatureScheme::ECDSA_SECP256R1_SHA256)
+            .expect("generate key");
+        assert_eq!(generated.public_key.len(), 65);
+        assert_eq!(generated.public_key[0], 0x04, "uncompressed point");
+        let signature = sign(&generated, HashAlgorithm::SHA256);
+        let public_key = VerifyingKey::<NistP256>::from_sec1_bytes(&generated.public_key)
+            .expect("public key parses");
+        let signature = Signature::<NistP256>::from_der(&signature).expect("DER signature");
+        public_key
+            .verify(b"message", &signature)
+            .expect("signature verifies");
+    }
+
+    #[test]
+    fn generated_p384_key_loads_and_signs_for_its_public_key() {
+        let generated = RustCryptoKeyProvider
+            .generate_signing_key(SignatureScheme::ECDSA_SECP384R1_SHA384)
+            .expect("generate key");
+        assert_eq!(generated.public_key.len(), 97);
+        assert_eq!(generated.public_key[0], 0x04, "uncompressed point");
+        let signature = sign(&generated, HashAlgorithm::SHA384);
+        let public_key = VerifyingKey::<NistP384>::from_sec1_bytes(&generated.public_key)
+            .expect("public key parses");
+        let signature = Signature::<NistP384>::from_der(&signature).expect("DER signature");
+        public_key
+            .verify(b"message", &signature)
+            .expect("signature verifies");
+    }
+
+    #[test]
+    fn generated_keys_differ() {
+        let scheme = SignatureScheme::ECDSA_SECP256R1_SHA256;
+        let a = RustCryptoKeyProvider
+            .generate_signing_key(scheme)
+            .expect("generate key");
+        let b = RustCryptoKeyProvider
+            .generate_signing_key(scheme)
+            .expect("generate key");
+        assert_ne!(a.public_key, b.public_key);
+    }
+
+    #[test]
+    fn other_schemes_are_unsupported() {
+        let scheme = SignatureScheme::ED25519;
+        assert_eq!(
+            RustCryptoKeyProvider
+                .generate_signing_key(scheme)
+                .expect_err("unsupported scheme"),
+            CryptoError::UnsupportedSigningKeyScheme(scheme)
         );
     }
 }

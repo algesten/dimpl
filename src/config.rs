@@ -52,10 +52,10 @@ pub enum Psk {
     },
 }
 
-#[cfg(feature = "aws-lc-rs")]
+#[cfg(all(test, feature = "aws-lc-rs"))]
 use crate::crypto::aws_lc_rs;
 
-#[cfg(feature = "rust-crypto")]
+#[cfg(all(test, feature = "rust-crypto"))]
 use crate::crypto::rust_crypto;
 
 /// DTLS configuration shared by all connections.
@@ -508,12 +508,15 @@ impl ConfigBuilder {
     /// ```
     /// use dimpl::{Config, SrtpProfile};
     ///
+    /// # #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
+    /// # {
     /// let config = Config::builder()
     ///     .srtp_profiles(&[
     ///         SrtpProfile::AEAD_AES_256_GCM,
     ///         SrtpProfile::AES128_CM_SHA1_80,
     ///     ])
     ///     .build()?;
+    /// # }
     /// # Ok::<(), dimpl::Error>(())
     /// ```
     pub fn srtp_profiles(mut self, profiles: &[SrtpProfile]) -> Self {
@@ -590,13 +593,7 @@ impl ConfigBuilder {
 
         let crypto_provider = self
             .crypto_provider
-            .or_else(|| CryptoProvider::get_default().cloned());
-
-        #[cfg(feature = "aws-lc-rs")]
-        let crypto_provider = crypto_provider.or_else(|| Some(aws_lc_rs::default_provider()));
-
-        #[cfg(feature = "rust-crypto")]
-        let crypto_provider = crypto_provider.or_else(|| Some(rust_crypto::default_provider()));
+            .or_else(CryptoProvider::resolve_default);
 
         let crypto_provider = crypto_provider.expect(
             "No crypto provider available. Either set one explicitly via \
@@ -782,7 +779,7 @@ impl fmt::Debug for ConfigBuilder {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "rust-crypto")))]
 mod tests {
     use super::*;
 

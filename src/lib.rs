@@ -367,7 +367,11 @@ fn client_hello_handshake(packet: &[u8]) -> Option<&[u8]> {
 /// minimum a real DTLS 1.2 ClientHello can carry. A header-only fake
 /// or a CH whose declared length cannot fit a valid 1.2 body fails the
 /// check.
-#[cfg(all(test, feature = "rcgen"))]
+#[cfg(all(
+    test,
+    feature = "rcgen",
+    any(feature = "aws-lc-rs", feature = "rust-crypto")
+))]
 fn looks_like_client_hello(packet: &[u8]) -> bool {
     let Some(record_body) = client_hello_handshake(packet) else {
         return false;
@@ -972,8 +976,11 @@ impl fmt::Debug for Output<'_> {
     }
 }
 
-#[cfg(test)]
-#[cfg(feature = "rcgen")]
+#[cfg(all(
+    test,
+    feature = "rcgen",
+    any(feature = "aws-lc-rs", feature = "rust-crypto")
+))]
 mod test {
     use std::panic::UnwindSafe;
 

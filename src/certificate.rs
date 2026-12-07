@@ -1,18 +1,26 @@
 //! Certificate generation and formatting utilities exposed via the public `certificate` module.
 //!
 //! This module provides helpers to generate self-signed certificates suitable for DTLS,
-//! compute fingerprints, and format them for display.
+//! compute fingerprints, and format them for display. The crypto provider generates the
+//! key, draws the serial number, signs the certificate and hashes the fingerprint; rcgen
+//! only encodes the certificate.
 
+use std::cell::RefCell;
 use std::fmt;
 
-use aws_lc_rs::digest;
-use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa};
+use rcgen::{PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384};
+use rcgen::{PublicKeyData, SignatureAlgorithm};
 use time::{Duration, OffsetDateTime};
 
-use crate::crypto::aws_lc_rs::default_provider;
+use crate::CryptoError;
+use crate::buffer::Buf;
+use crate::crypto::{CryptoProvider, SigningKey};
+use crate::types::{HashAlgorithm, SignatureScheme};
 
 /// Certificate utility error types
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CertificateError {
     /// Invalid certificate format
     InvalidFormat,
@@ -20,6 +28,8 @@ pub enum CertificateError {
     FingerprintMismatch,
     /// Certificate generation failed
     GenerationFailed,
+    /// The generator or the crypto provider cannot make a certificate with this signature scheme
+    UnsupportedScheme(SignatureScheme),
 }
 
 impl fmt::Display for CertificateError {
@@ -28,6 +38,9 @@ impl fmt::Display for CertificateError {
             CertificateError::InvalidFormat => write!(f, "Invalid certificate format"),
             CertificateError::FingerprintMismatch => write!(f, "Fingerprint mismatch"),
             CertificateError::GenerationFailed => write!(f, "Certificate generation failed"),
+            CertificateError::UnsupportedScheme(scheme) => {
+                write!(f, "Cannot generate a certificate for {scheme:?}")
+            }
         }
     }
 }
@@ -36,15 +49,66 @@ impl std::error::Error for CertificateError {}
 
 pub use crate::DtlsCertificate;
 
-/// Generate a self-signed certificate for DTLS
+/// Generate a self-signed ECDSA P-256/SHA-256 certificate for DTLS
+///
+/// Uses the provider [`Config::builder()`](crate::Config::builder) would: the installed
+/// default, else the one compiled in by the `aws-lc-rs` or `rust-crypto` feature. Fails
+/// when there is none.
 ///
 /// This function requires the `rcgen` feature to be enabled.
 pub fn generate_self_signed_certificate() -> Result<DtlsCertificate, CertificateError> {
-    // Create a key pair for the certificate
-    let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-        .map_err(|_| CertificateError::GenerationFailed)?;
+    let provider = CryptoProvider::resolve_default().ok_or(CertificateError::GenerationFailed)?;
+    generate_self_signed_certificate_with(&provider, SignatureScheme::ECDSA_SECP256R1_SHA256)
+}
 
-    // Set up certificate parameters
+/// Generate a self-signed certificate for DTLS with a given crypto provider and signature scheme
+///
+/// The provider generates the key, draws the serial number and signs the certificate. The
+/// certificate is valid for one year from generation, with the subject `CN=DTLS Peer, O=DTLS`.
+///
+/// The scheme is that of the certificate's key, for its own signature and for the handshake
+/// signatures made with it. It is independent of the key exchange groups. Supported:
+///
+/// * [`SignatureScheme::ECDSA_SECP256R1_SHA256`], which WebRTC endpoints expect
+/// * [`SignatureScheme::ECDSA_SECP384R1_SHA384`]
+///
+/// Fails with [`CertificateError::UnsupportedScheme`] for any other scheme, or one the provider
+/// cannot generate a key for.
+///
+/// This function requires the `rcgen` feature to be enabled.
+pub fn generate_self_signed_certificate_with(
+    provider: &CryptoProvider,
+    scheme: SignatureScheme,
+) -> Result<DtlsCertificate, CertificateError> {
+    let (algorithm, hash) = match scheme {
+        SignatureScheme::ECDSA_SECP256R1_SHA256 => (&PKCS_ECDSA_P256_SHA256, HashAlgorithm::SHA256),
+        SignatureScheme::ECDSA_SECP384R1_SHA384 => (&PKCS_ECDSA_P384_SHA384, HashAlgorithm::SHA384),
+        _ => return Err(CertificateError::UnsupportedScheme(scheme)),
+    };
+    let failed = |_| CertificateError::GenerationFailed;
+
+    let mut generated =
+        provider
+            .key_provider
+            .generate_signing_key(scheme)
+            .map_err(|e| match e {
+                CryptoError::UnsupportedSigningKeyScheme(s) => {
+                    CertificateError::UnsupportedScheme(s)
+                }
+                _ => CertificateError::GenerationFailed,
+            })?;
+    let signer = ProviderSigner {
+        key: RefCell::new(
+            provider
+                .key_provider
+                .load_private_key(&generated.private_key)
+                .map_err(failed)?,
+        ),
+        public_key: std::mem::take(&mut generated.public_key),
+        algorithm,
+        hash,
+    };
+
     let mut params = CertificateParams::new(Vec::<String>::new())
         .map_err(|_| CertificateError::GenerationFailed)?;
 
@@ -57,47 +121,54 @@ pub fn generate_self_signed_certificate() -> Result<DtlsCertificate, Certificate
     // Configure as end entity certificate (not a CA)
     params.is_ca = IsCa::NoCa;
 
-    // Set validity period (1 year)
-    let not_before = OffsetDateTime::now_utc();
-    let not_after = not_before + Duration::days(365);
-    params.not_before = not_before;
-    params.not_after = not_after;
+    let now = OffsetDateTime::now_utc();
+    params.not_before = now;
+    params.not_after = now + Duration::days(365);
 
     // Serial number: must be unique for Firefox compatibility, not only across all certificates
     // of this process, but also across all certificates of other processes/machines!
     // See: https://github.com/versatica/mediasoup/issues/127#issuecomment-474460153
     // and https://github.com/algesten/str0m/issues/517
-    // Drawn from the aws-lc-rs provider's random source, like the key pair.
+    // Drawn from the provider's random source. The key pair comes from the key provider, which
+    // like the key exchange groups uses its backend's own generator.
     let mut serial_buf = [0u8; 16];
-    default_provider()
+    provider
         .secure_random
         .fill(&mut serial_buf)
-        .map_err(|_| CertificateError::GenerationFailed)?;
+        .map_err(failed)?;
     params.serial_number = Some(serial_buf.to_vec().into());
 
-    // Build the certificate
     let cert = params
-        .self_signed(&key_pair)
+        .self_signed(&signer)
         .map_err(|_| CertificateError::GenerationFailed)?;
 
-    // Get the certificate in DER format
-    let cert_der = cert.der().to_vec();
-
-    // Get the private key in DER format
-    let key_der = key_pair.serialize_der();
-
     Ok(DtlsCertificate {
-        certificate: cert_der,
-        private_key: key_der,
+        certificate: cert.der().to_vec(),
+        // The certificate keeps the key; what's left in `generated` is zeroed on drop.
+        private_key: std::mem::take(&mut generated.private_key),
     })
 }
 
 /// Calculate a certificate fingerprint using SHA-256
 ///
+/// Hashes with the provider [`Config::builder()`](crate::Config::builder) would use.
+///
 /// This function requires the `rcgen` feature to be enabled.
+///
+/// # Panics
+///
+/// Panics if there is no crypto provider: none installed as the default, and neither the
+/// `aws-lc-rs` nor the `rust-crypto` feature enabled.
 pub fn calculate_fingerprint(cert_der: &[u8]) -> Vec<u8> {
-    // Use SHA-256 to calculate the fingerprint
-    digest::digest(&digest::SHA256, cert_der).as_ref().to_vec()
+    let provider = CryptoProvider::resolve_default().expect(
+        "No crypto provider available. Either install a default via \
+         CryptoProvider::install_default(), or enable the 'aws-lc-rs' or 'rust-crypto' feature.",
+    );
+    let mut hash = provider.hash_provider.create_hash(HashAlgorithm::SHA256);
+    hash.update(cert_der);
+    let mut out = Buf::new();
+    hash.clone_and_finalize(&mut out);
+    out.into_vec()
 }
 
 /// Format a fingerprint as a colon-separated hex string
@@ -132,7 +203,36 @@ impl DtlsCertificate {
     }
 }
 
-#[cfg(test)]
+/// Signs a certificate for rcgen with a key the crypto provider loaded.
+struct ProviderSigner {
+    key: RefCell<Box<dyn SigningKey>>,
+    public_key: Vec<u8>,
+    algorithm: &'static SignatureAlgorithm,
+    hash: HashAlgorithm,
+}
+
+impl PublicKeyData for ProviderSigner {
+    fn der_bytes(&self) -> &[u8] {
+        &self.public_key
+    }
+
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
+        self.algorithm
+    }
+}
+
+impl rcgen::SigningKey for ProviderSigner {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        let mut signature = Buf::new();
+        self.key
+            .borrow_mut()
+            .sign(msg, self.hash, &mut signature)
+            .map_err(|_| rcgen::Error::RemoteKeyError)?;
+        Ok(signature.into_vec())
+    }
+}
+
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "rust-crypto")))]
 mod tests {
     use super::*;
 

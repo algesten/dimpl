@@ -152,7 +152,8 @@ use crate::CryptoError;
 use crate::buffer::{Buf, TmpBuf};
 use crate::crypto::{Aad, Nonce};
 use crate::dtls12::message::Dtls12CipherSuite;
-use crate::types::{Dtls13CipherSuite, HashAlgorithm, NamedGroup, SignatureAlgorithm};
+use crate::types::{Dtls13CipherSuite, HashAlgorithm, NamedGroup};
+use crate::types::{SignatureAlgorithm, SignatureScheme};
 
 /// OID for the P-256 elliptic curve (secp256r1 / prime256v1).
 #[cfg(feature = "_crypto-common")]
@@ -407,6 +408,44 @@ pub fn cert_named_group(cert_der: &[u8]) -> Result<NamedGroup, CertificateError>
 pub trait KeyProvider: CryptoSafe {
     /// Parse and load a private key from DER/PEM bytes.
     fn load_private_key(&self, key_der: &[u8]) -> Result<Box<dyn SigningKey>, CryptoError>;
+
+    /// Generate a new private key that signs with `scheme`.
+    ///
+    /// [`load_private_key`](Self::load_private_key) loads the returned private
+    /// key. The default reports every scheme as unsupported, for providers that
+    /// only load keys the caller supplies.
+    fn generate_signing_key(
+        &self,
+        scheme: SignatureScheme,
+    ) -> Result<GeneratedSigningKey, CryptoError> {
+        Err(CryptoError::UnsupportedSigningKeyScheme(scheme))
+    }
+}
+
+/// A key pair made by [`KeyProvider::generate_signing_key`].
+///
+/// The private key is zeroed when this is dropped.
+#[derive(Clone)]
+pub struct GeneratedSigningKey {
+    /// The private key, PKCS#8 DER.
+    pub private_key: Vec<u8>,
+    /// The public key. For ECDSA, the uncompressed SEC1 point.
+    pub public_key: Vec<u8>,
+}
+
+impl Debug for GeneratedSigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratedSigningKey")
+            .field("public_key", &self.public_key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for GeneratedSigningKey {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.private_key.zeroize();
+    }
 }
 
 /// Secure random number generator.
@@ -642,33 +681,45 @@ impl CryptoProvider {
     pub fn get_default() -> Option<&'static CryptoProvider> {
         DEFAULT.get()
     }
+
+    /// The installed default provider, else one compiled in by the `aws-lc-rs`
+    /// or `rust-crypto` feature, in that order.
+    pub(crate) fn resolve_default() -> Option<CryptoProvider> {
+        let provider = Self::get_default().cloned();
+
+        #[cfg(feature = "aws-lc-rs")]
+        let provider = provider.or_else(|| Some(super::aws_lc_rs::default_provider()));
+
+        #[cfg(feature = "rust-crypto")]
+        let provider = provider.or_else(|| Some(super::rust_crypto::default_provider()));
+
+        provider
+    }
 }
 
-#[cfg(all(test, feature = "rcgen"))]
+#[cfg(all(test, feature = "rcgen", feature = "_crypto-common"))]
 mod tests {
     use super::*;
 
+    fn certificate(scheme: SignatureScheme) -> Vec<u8> {
+        // unwrap: is ok because these tests only run with the rcgen feature and a provider
+        let provider = CryptoProvider::resolve_default().unwrap();
+        crate::certificate::generate_self_signed_certificate_with(&provider, scheme)
+            .expect("generate certificate")
+            .certificate
+    }
+
     #[test]
     fn cert_named_group_p256() {
-        use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
-
-        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-        let params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        let cert = params.self_signed(&key_pair).unwrap();
-
-        let group = cert_named_group(cert.der()).unwrap();
+        let cert = certificate(SignatureScheme::ECDSA_SECP256R1_SHA256);
+        let group = cert_named_group(&cert).unwrap();
         assert_eq!(group, NamedGroup::Secp256r1);
     }
 
     #[test]
     fn cert_named_group_p384() {
-        use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P384_SHA384};
-
-        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
-        let params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        let cert = params.self_signed(&key_pair).unwrap();
-
-        let group = cert_named_group(cert.der()).unwrap();
+        let cert = certificate(SignatureScheme::ECDSA_SECP384R1_SHA384);
+        let group = cert_named_group(&cert).unwrap();
         assert_eq!(group, NamedGroup::Secp384r1);
     }
 

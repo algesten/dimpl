@@ -224,6 +224,8 @@ pub enum CryptoError {
         /// The hash algorithm requested by the caller.
         requested: HashAlgorithm,
     },
+    /// The key provider cannot generate a signing key for this scheme.
+    UnsupportedSigningKeyScheme(SignatureScheme),
     /// A signing key group does not support the requested hash algorithm.
     SigningKeyUnsupportedHash {
         /// The key group used for signing.
@@ -335,6 +337,8 @@ pub enum CryptoOperation {
     CompleteKeyExchange,
     /// Generate an ephemeral key.
     GenerateEphemeralKey,
+    /// Generate a signing key.
+    GenerateSigningKey,
     /// Compute a public key.
     ComputePublicKey,
     /// Fill a buffer with random bytes.
@@ -978,6 +982,9 @@ impl fmt::Display for CryptoError {
                 f,
                 "signing key is locked to {key_hash:?} but {requested:?} was requested"
             ),
+            Self::UnsupportedSigningKeyScheme(scheme) => {
+                write!(f, "cannot generate a signing key for {scheme:?}")
+            }
             Self::SigningKeyUnsupportedHash { group, hash } => {
                 write!(f, "{group:?} key does not support hash algorithm {hash:?}")
             }
@@ -1039,6 +1046,7 @@ impl fmt::Display for CryptoOperation {
             Self::StartKeyExchange => "key exchange start",
             Self::CompleteKeyExchange => "key exchange completion",
             Self::GenerateEphemeralKey => "ephemeral key generation",
+            Self::GenerateSigningKey => "signing key generation",
             Self::ComputePublicKey => "public key computation",
             Self::FillRandom => "random generation",
             Self::ComputeHmac => "HMAC computation",

@@ -577,9 +577,12 @@ fn server_hello_version_inner(packet: &[u8]) -> Option<DetectedVersion> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
     use crate::PskResolver;
+    #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
     use crate::dtls12::message::Dtls12CipherSuite;
 
+    #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
     fn offered_cipher_suites(hybrid: &HybridClientHello) -> Vec<u16> {
         let body = &hybrid.handshake_fragment[12..];
         let mut offset = 2 + 32; // legacy_version + random
@@ -601,8 +604,10 @@ mod tests {
             .collect()
     }
 
+    #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
     struct DummyResolver;
 
+    #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
     impl PskResolver for DummyResolver {
         fn resolve(&self, _identity: &[u8]) -> Option<Vec<u8>> {
             Some(b"0123456789abcdef".to_vec())
@@ -765,6 +770,7 @@ mod tests {
         assert_eq!(server_hello_version(&pkt), DetectedVersion::Unknown);
     }
 
+    #[cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
     #[test]
     fn hybrid_client_hello_excludes_psk_dtls12_suites() {
         let config = Arc::new(
