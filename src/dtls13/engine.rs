@@ -1616,11 +1616,11 @@ impl Engine {
 
     /// Flush a scheduled handshake ACK if the deadline has passed.
     fn maybe_flush_handshake_ack(&mut self, now: Instant) -> Result<(), Error> {
-        let Some(deadline) = self.handshake_ack_deadline else {
+        let Some(ack_at) = self.handshake_ack_deadline else {
             return Ok(());
         };
 
-        if now < deadline {
+        if now < ack_at {
             return Ok(());
         }
 
@@ -1643,7 +1643,16 @@ impl Engine {
             return Ok(());
         }
 
-        self.send_handshake_ack_epoch2(&record_numbers)
+        self.send_handshake_ack_epoch2(&record_numbers)?;
+
+        // A gap keeps `maybe_schedule_handshake_ack` wanting a zero-delay ACK.
+        // After we flush one, wait RTO/4 before arming another so poll/handle_timeout
+        // cannot busy-loop sending ACKs with the clock stuck (issue #213).
+        if self.has_gap_in_incoming_handshake() {
+            self.handshake_ack_deadline = Some(deadline(now, self.timers.rto() / 4));
+        }
+
+        Ok(())
     }
 
     /// Send a handshake ACK on epoch 2 listing received epoch-2 record numbers.
