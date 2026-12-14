@@ -2105,3 +2105,115 @@ fn dtls13_half_closed_local_no_ack() {
         "Client in HalfClosedLocal should not send any packets"
     );
 }
+
+/// Regression for #213: with a fragmented server flight and a middle datagram
+/// dropped, a zero-floor timer driver must not busy-loop on handshake ACKs.
+#[test]
+fn handshake_ack_gap_does_not_busy_loop() {
+    // Fragment an ordinary certificate flight without requiring a separate crypto backend.
+    let cfg = |seed| {
+        Arc::new(
+            Config::builder()
+                .mtu(220)
+                .dangerously_set_rng_seed(seed)
+                .build()
+                .unwrap(),
+        )
+    };
+    let t0 = Instant::now();
+    let mut client = Dtls::new_13(
+        cfg(1),
+        generate_self_signed_certificate().expect("client certificate"),
+        t0,
+    );
+    let mut server = Dtls::new_13(
+        cfg(2),
+        generate_self_signed_certificate().expect("server certificate"),
+        t0,
+    );
+    client.set_active(true);
+    server.set_active(false);
+    client.handle_timeout(t0).unwrap();
+    server.handle_timeout(t0).unwrap();
+
+    let mut now = t0;
+    let mut buf = vec![0u8; 65536];
+    let mut server_sent = 0usize;
+    let mut same_instant_wakes = 0usize;
+    let mut connected = false;
+    let mut client_timeout = t0;
+    let mut server_timeout = t0;
+    // Datagram 0 is HelloRetryRequest; drop a middle flight datagram once.
+    let drop_index = 2usize;
+
+    while now < t0 + Duration::from_secs(10) {
+        if client_timeout <= now && client.handle_timeout(now).is_err() {
+            break;
+        }
+        if server_timeout <= now && server.handle_timeout(now).is_err() {
+            break;
+        }
+
+        loop {
+            let mut client_packets = Vec::new();
+            let mut server_packets = Vec::new();
+            loop {
+                match client.poll_output(&mut buf) {
+                    Output::Packet(p) => client_packets.push(p.to_vec()),
+                    Output::Timeout(t) => {
+                        client_timeout = t;
+                        break;
+                    }
+                    Output::Connected => connected = true,
+                    _ => {}
+                }
+            }
+            loop {
+                match server.poll_output(&mut buf) {
+                    Output::Packet(p) => server_packets.push(p.to_vec()),
+                    Output::Timeout(t) => {
+                        server_timeout = t;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+
+            for p in &client_packets {
+                let _ = server.handle_packet(p);
+            }
+            for p in &server_packets {
+                if server_sent != drop_index {
+                    let _ = client.handle_packet(p);
+                }
+                server_sent += 1;
+            }
+
+            if client_packets.is_empty() && server_packets.is_empty() {
+                break;
+            }
+        }
+
+        if connected {
+            break;
+        }
+
+        // Zero floor: take the earlier of the two timeouts (issue #213 driver).
+        let next = client_timeout.max(now).min(server_timeout.max(now));
+        if next <= now {
+            same_instant_wakes += 1;
+            assert!(
+                same_instant_wakes < 200,
+                "busy-looped on zero-delay handshake ACKs while a flight gap remained"
+            );
+        } else {
+            same_instant_wakes = 0;
+            now = next;
+        }
+    }
+
+    assert!(
+        connected,
+        "handshake should complete after retransmission without spinning"
+    );
+}

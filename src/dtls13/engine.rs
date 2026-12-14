@@ -1616,11 +1616,11 @@ impl Engine {
 
     /// Flush a scheduled handshake ACK if the deadline has passed.
     fn maybe_flush_handshake_ack(&mut self, now: Instant) -> Result<(), Error> {
-        let Some(deadline) = self.handshake_ack_deadline else {
+        let Some(ack_at) = self.handshake_ack_deadline else {
             return Ok(());
         };
 
-        if now < deadline {
+        if now < ack_at {
             return Ok(());
         }
 
@@ -1643,7 +1643,16 @@ impl Engine {
             return Ok(());
         }
 
-        self.send_handshake_ack_epoch2(&record_numbers)
+        self.send_handshake_ack_epoch2(&record_numbers)?;
+
+        // A gap keeps `maybe_schedule_handshake_ack` wanting a zero-delay ACK.
+        // After we flush one, wait RTO/4 before arming another so poll/handle_timeout
+        // cannot busy-loop sending ACKs with the clock stuck (issue #213).
+        if self.has_gap_in_incoming_handshake() {
+            self.handshake_ack_deadline = Some(deadline(now, self.timers.rto() / 4));
+        }
+
+        Ok(())
     }
 
     /// Send a handshake ACK on epoch 2 listing received epoch-2 record numbers.
@@ -2857,6 +2866,34 @@ mod tests {
             engine.pop_buffer().into_vec().capacity() >= 2048,
             "discarding a duplicate must preserve its reusable receive allocation"
         );
+    }
+
+    #[test]
+    fn handshake_ack_with_pending_gap_schedules_next_ack_in_the_future() {
+        let now = Instant::now();
+        let mut engine = test_engine();
+        engine.set_cipher_suite(Dtls13CipherSuite::AES_128_GCM_SHA256);
+        let mut secret = Buf::new();
+        secret.extend_from_slice(&[0x42; 32]);
+        engine
+            .install_handshake_keys(&secret, &secret)
+            .expect("install handshake keys");
+
+        // Seed the receive queue directly to exercise the scheduler independently of packet I/O.
+        engine.peer_handshake_seq_no = 1;
+        engine.queue_rx.push_back(parsed_key_update(0));
+        assert!(engine.has_gap_in_incoming_handshake());
+        engine.handshake_ack_deadline = Some(now);
+
+        engine
+            .maybe_flush_handshake_ack(now)
+            .expect("flush handshake ACK");
+
+        assert_eq!(
+            engine.handshake_ack_deadline,
+            Some(deadline(now, engine.timers.rto() / 4))
+        );
+        assert!(engine.handshake_ack_deadline > Some(now));
     }
 
     fn parsed_key_update(seq: u16) -> Incoming {
