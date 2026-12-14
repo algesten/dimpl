@@ -2110,36 +2110,27 @@ fn dtls13_half_closed_local_no_ack() {
 /// dropped, a zero-floor timer driver must not busy-loop on handshake ACKs.
 #[test]
 fn handshake_ack_gap_does_not_busy_loop() {
-    use dimpl::DtlsCertificate;
-    use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
-
-    fn fat_cert(names: usize) -> DtlsCertificate {
-        let kp = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-        let sans: Vec<String> = (0..names.max(1))
-            .map(|i| format!("host-{i:04}.example.invalid"))
-            .collect();
-        let c = CertificateParams::new(sans)
-            .unwrap()
-            .self_signed(&kp)
-            .unwrap();
-        DtlsCertificate {
-            certificate: c.der().to_vec(),
-            private_key: kp.serialize_der(),
-        }
-    }
-
+    // Fragment an ordinary certificate flight without requiring a separate crypto backend.
     let cfg = |seed| {
         Arc::new(
             Config::builder()
-                .mtu(1150)
+                .mtu(220)
                 .dangerously_set_rng_seed(seed)
                 .build()
                 .unwrap(),
         )
     };
     let t0 = Instant::now();
-    let mut client = Dtls::new_13(cfg(1), fat_cert(1), t0);
-    let mut server = Dtls::new_13(cfg(2), fat_cert(120), t0);
+    let mut client = Dtls::new_13(
+        cfg(1),
+        generate_self_signed_certificate().expect("client certificate"),
+        t0,
+    );
+    let mut server = Dtls::new_13(
+        cfg(2),
+        generate_self_signed_certificate().expect("server certificate"),
+        t0,
+    );
     client.set_active(true);
     server.set_active(false);
     client.handle_timeout(t0).unwrap();
