@@ -2868,6 +2868,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn handshake_ack_with_pending_gap_schedules_next_ack_in_the_future() {
+        let now = Instant::now();
+        let mut engine = test_engine();
+        engine.set_cipher_suite(Dtls13CipherSuite::AES_128_GCM_SHA256);
+        let mut secret = Buf::new();
+        secret.extend_from_slice(&[0x42; 32]);
+        engine
+            .install_handshake_keys(&secret, &secret)
+            .expect("install handshake keys");
+
+        // Seed the receive queue directly to exercise the scheduler independently of packet I/O.
+        engine.peer_handshake_seq_no = 1;
+        engine.queue_rx.push_back(parsed_key_update(0));
+        assert!(engine.has_gap_in_incoming_handshake());
+        engine.handshake_ack_deadline = Some(now);
+
+        engine
+            .maybe_flush_handshake_ack(now)
+            .expect("flush handshake ACK");
+
+        assert_eq!(
+            engine.handshake_ack_deadline,
+            Some(deadline(now, engine.timers.rto() / 4))
+        );
+        assert!(engine.handshake_ack_deadline > Some(now));
+    }
+
     fn parsed_key_update(seq: u16) -> Incoming {
         Incoming::parse_packet(
             &encrypted_key_update_record(seq),
