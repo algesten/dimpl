@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Stop reading a datagram after 4 of its records fail decryption
   * Pace repeated DTLS 1.3 handshake ACKs after packet loss #228
   * Generate self-signed certificates via crypto provider (breaking) #225
   * Fix DTLS 1.3 panic when a handshake flight needs more than 12 records #224
