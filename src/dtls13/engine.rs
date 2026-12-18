@@ -3151,6 +3151,48 @@ mod tests {
     }
 
     #[test]
+    fn buffered_datagram_keeps_one_decryption_failure_budget() {
+        let mut engine = test_engine();
+        engine.set_cipher_suite(Dtls13CipherSuite::AES_128_GCM_SHA256);
+        let mut secret = Buf::new();
+        secret.extend_from_slice(&[0x42; 32]);
+        engine
+            .install_handshake_keys(&secret, &secret)
+            .expect("matching send and receive keys");
+
+        engine
+            .create_ciphertext_record(ContentType::Ack, 2, false, |fragment| {
+                fragment.extend_from_slice(&ack_for(&[]));
+            })
+            .expect("encrypt ACK");
+        let valid = engine_packets(&mut engine, Instant::now()).concat();
+        let mut invalid = valid.clone();
+        *invalid.last_mut().expect("authentication tag") ^= 1;
+        let mut packet = invalid.repeat(4);
+        packet.extend_from_slice(&valid);
+
+        // Model the protected records left in one datagram after consuming ServerHello.
+        let incoming = Incoming::parse_packet(&packet, &mut engine, None)
+            .expect("stage ciphertext")
+            .expect("buffered records");
+        assert_eq!(incoming.records().len(), 5);
+        engine.queue_rx.push_back(incoming);
+        engine
+            .enable_peer_encryption()
+            .expect("process buffered records");
+        assert_eq!(
+            engine.hs_expected_recv_seq, 0,
+            "the fifth record must remain unread"
+        );
+
+        engine.parse_packet(&valid).expect("new datagram");
+        assert_eq!(
+            engine.hs_expected_recv_seq, 1,
+            "the ACK is valid on its own"
+        );
+    }
+
+    #[test]
     fn ack_matches_mixed_transmissions_and_preserves_selective_retransmission() {
         let now = Instant::now();
         let mut engine = protected_test_engine();
