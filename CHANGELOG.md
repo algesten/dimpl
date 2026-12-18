@@ -1,7 +1,7 @@
 # Unreleased
 
   * Stop reading a datagram after 4 of its records fail decryption #230
-  * Discard invalid DTLS 1.2 handshake ciphertext so bad PSKs time out #230
+  * Ignore records that fail decryption during DTLS 1.2 handshakes #230
   * Pace repeated DTLS 1.3 handshake ACKs after packet loss #228
   * Generate self-signed certificates via crypto provider (breaking) #225
   * Fix DTLS 1.3 panic when a handshake flight needs more than 12 records #224
