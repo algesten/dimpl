@@ -2449,14 +2449,17 @@ impl RecordHandler for Engine {
         {
             // Preserve duplicate-flight responses while discarding only the
             // plaintext record, including when protected records follow it.
+            // After the handshake a plaintext ClientHello or Finished is stale
+            // or forged. It must not trigger a resend: the server's saved
+            // final ACK has no resend budget.
             let dupe_seq = record
                 .first_handshake()
                 .and_then(|handshake| handshake.dupe_triggers_resend());
             self.push_buffer(record.into_buffer());
-            if dupe_seq.is_some_and(|seq| seq < self.peer_handshake_seq_no)
-                && !self.flight_saved_records.is_empty()
-                && self.timers.request_resend(&mut self.rng)
-            {
+            let can_resend = dupe_seq.is_some_and(|seq| seq < self.peer_handshake_seq_no)
+                && !self.release_app_data
+                && !self.flight_saved_records.is_empty();
+            if can_resend && self.timers.request_resend(&mut self.rng) {
                 self.flight_resend("dupe triggers resend")?;
             }
             return Ok(None);

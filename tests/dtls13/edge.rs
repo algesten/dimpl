@@ -986,6 +986,67 @@ fn dtls13_duplicate_client_hello_still_triggers_retransmit_after_peer_encryption
 }
 
 #[test]
+fn dtls13_connected_server_ignores_stale_plaintext_handshakes() {
+    let _ = env_logger::try_init();
+
+    let (mut client, mut server, now) = setup_connected_13_pair(Instant::now());
+
+    // Plaintext is unauthenticated, so after the handshake it must not make
+    // the server resend its final ACK to the peer.
+    server
+        .handle_packet(&dtls13_stale_finished_record(0x300))
+        .expect("stale plaintext Finished should be ignored");
+    assert!(
+        collect_packets(&mut server).is_empty(),
+        "stale plaintext Finished must not trigger a resend after the handshake"
+    );
+
+    // Many stale records in one datagram must not overflow the transmit queue.
+    let datagram: Vec<u8> = (0..16)
+        .flat_map(|i| dtls13_stale_finished_record(0x301 + i))
+        .collect();
+    server
+        .handle_packet(&datagram)
+        .expect("datagram of stale plaintext records should be ignored");
+    assert!(
+        collect_packets(&mut server).is_empty(),
+        "stale plaintext records must not trigger resends after the handshake"
+    );
+
+    client
+        .send_application_data(b"after-stale-handshakes")
+        .expect("send app data");
+    client.handle_timeout(now).expect("client timeout");
+    let client_out = drain_outputs(&mut client);
+    deliver_packets(&client_out.packets, &mut server);
+
+    server.handle_timeout(now).expect("server timeout");
+    let server_out = drain_outputs(&mut server);
+    assert!(
+        server_out
+            .app_data
+            .iter()
+            .any(|d| d.as_slice() == b"after-stale-handshakes"),
+        "server should accept encrypted app data after stale plaintext handshakes"
+    );
+}
+
+fn dtls13_stale_finished_record(seq: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(22); // Handshake
+    out.extend_from_slice(&[0xFE, 0xFD]); // legacy DTLS record version
+    out.extend_from_slice(&0u16.to_be_bytes()); // epoch 0 plaintext
+    out.extend_from_slice(&seq.to_be_bytes()[2..]); // u48 sequence number
+    out.extend_from_slice(&12u16.to_be_bytes()); // handshake header only
+    out.push(20); // Finished
+    out.extend_from_slice(&[0, 0, 0]); // length
+    out.extend_from_slice(&0u16.to_be_bytes()); // message_seq 0: already processed
+    out.extend_from_slice(&[0, 0, 0]); // fragment_offset
+    out.extend_from_slice(&[0, 0, 0]); // fragment_length
+    out
+}
+
+#[test]
 fn dtls13_alert_bad_certificate() {
     // NOTE: dimpl does not perform certificate chain/trust validation. The library
     // surfaces the peer's leaf certificate via Output::PeerCert and delegates all
