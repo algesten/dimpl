@@ -49,21 +49,6 @@ fn dtls13_ack_record_for_records(seq: u64, records: &[(u64, u64)]) -> Vec<u8> {
     out
 }
 
-fn dtls13_stale_finished_record(seq: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.push(22); // Handshake
-    out.extend_from_slice(&[0xFE, 0xFD]); // legacy DTLS record version
-    out.extend_from_slice(&0u16.to_be_bytes()); // epoch 0 plaintext
-    out.extend_from_slice(&seq.to_be_bytes()[2..]); // u48 sequence number
-    out.extend_from_slice(&12u16.to_be_bytes()); // handshake header only
-    out.push(20); // Finished
-    out.extend_from_slice(&[0, 0, 0]); // length
-    out.extend_from_slice(&0u16.to_be_bytes()); // message_seq 0: already processed
-    out.extend_from_slice(&[0, 0, 0]); // fragment_offset
-    out.extend_from_slice(&[0, 0, 0]); // fragment_length
-    out
-}
-
 #[test]
 fn peer_cert_reports_buffer_too_small_and_is_retained() {
     let _ = env_logger::try_init();
@@ -1044,6 +1029,21 @@ fn dtls13_connected_server_ignores_stale_plaintext_handshakes() {
             .any(|d| d.as_slice() == b"after-stale-handshakes"),
         "server should accept encrypted app data after stale plaintext handshakes"
     );
+}
+
+fn dtls13_stale_finished_record(seq: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(22); // Handshake
+    out.extend_from_slice(&[0xFE, 0xFD]); // legacy DTLS record version
+    out.extend_from_slice(&0u16.to_be_bytes()); // epoch 0 plaintext
+    out.extend_from_slice(&seq.to_be_bytes()[2..]); // u48 sequence number
+    out.extend_from_slice(&12u16.to_be_bytes()); // handshake header only
+    out.push(20); // Finished
+    out.extend_from_slice(&[0, 0, 0]); // length
+    out.extend_from_slice(&0u16.to_be_bytes()); // message_seq 0: already processed
+    out.extend_from_slice(&[0, 0, 0]); // fragment_offset
+    out.extend_from_slice(&[0, 0, 0]); // fragment_length
+    out
 }
 
 #[test]

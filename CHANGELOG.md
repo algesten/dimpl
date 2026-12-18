@@ -1,6 +1,6 @@
 # Unreleased
 
-  * Ignore stale plaintext handshakes after the DTLS 1.3 handshake completes
+  * Ignore stale plaintext handshakes after DTLS 1.3 connects #231
   * Stop reading a datagram after 4 of its records fail decryption #230
   * Ignore DTLS 1.2 handshake decryption failures #230
   * Pace repeated DTLS 1.3 handshake ACKs after packet loss #228
