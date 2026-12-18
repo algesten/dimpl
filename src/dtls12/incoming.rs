@@ -50,8 +50,18 @@ impl Incoming {
         decrypt: &mut dyn RecordHandler,
         cs: Option<Dtls12CipherSuite>,
     ) -> Result<Option<Self>, InternalError> {
+        Self::parse_with_failures(packet, decrypt, cs, &mut 0)
+    }
+
+    /// Buffered records from one datagram share the count across parse calls.
+    pub fn parse_with_failures(
+        packet: &[u8],
+        decrypt: &mut dyn RecordHandler,
+        cs: Option<Dtls12CipherSuite>,
+        decrypt_failures: &mut usize,
+    ) -> Result<Option<Self>, InternalError> {
         // Parse records directly from packet, copying each record ONCE into its own buffer
-        let records = Records::parse(packet, decrypt, cs)?;
+        let records = Records::parse(packet, decrypt, cs, decrypt_failures)?;
 
         // We need at least one Record to be valid. For replayed frames, we discard
         // the records, hence this might be None
@@ -76,9 +86,12 @@ impl Records {
         packet: &[u8],
         decrypt: &mut dyn RecordHandler,
         cs: Option<Dtls12CipherSuite>,
+        decrypt_failures: &mut usize,
     ) -> Result<Records, InternalError> {
         let mut parsed_records: ArrayVec<Record, 8> = ArrayVec::new();
-        if let Err(error) = Self::parse_records(packet, decrypt, cs, &mut parsed_records) {
+        let result =
+            Self::parse_records(packet, decrypt, cs, decrypt_failures, &mut parsed_records);
+        if let Err(error) = result {
             for record in parsed_records {
                 decrypt.push_buffer(record.into_buffer());
             }
@@ -101,13 +114,12 @@ impl Records {
         mut packet: &[u8],
         decrypt: &mut dyn RecordHandler,
         cs: Option<Dtls12CipherSuite>,
+        decrypt_failures: &mut usize,
         parsed_records: &mut ArrayVec<Record, 8>,
     ) -> Result<(), InternalError> {
-        let mut decrypt_failures = 0;
-
         // Find record boundaries and copy each record ONCE from the packet
         while !packet.is_empty() {
-            if decrypt_failures >= MAX_DECRYPT_FAILURES {
+            if *decrypt_failures >= MAX_DECRYPT_FAILURES {
                 trace!("Discarding rest of datagram: {decrypt_failures} records failed decryption");
                 break;
             }
@@ -126,7 +138,7 @@ impl Records {
 
             // This is the ONLY copy: packet -> record buffer
             let record_slice = &packet[..record_end];
-            let record = Record::parse(record_slice, decrypt, cs, &mut decrypt_failures)?;
+            let record = Record::parse(record_slice, decrypt, cs, decrypt_failures)?;
             if let Some(record) = record {
                 if let Err(error) = parsed_records.try_push(record) {
                     decrypt.push_buffer(error.element().into_buffer());
@@ -304,10 +316,6 @@ impl Record {
 
             // This decrypts in place.
             if let Err(e) = decrypt.decrypt_data(&mut buffer, aad, nonce) {
-                if !decrypt.can_discard_bad_protected_record() {
-                    return Err(e.into());
-                }
-
                 trace!("Discarding record: decrypt failed: {}", e);
                 *decrypt_failures += 1;
                 return Ok(None);
@@ -427,10 +435,6 @@ pub trait RecordHandler {
         aad: Aad,
         nonce: Nonce,
     ) -> Result<(), Error>;
-
-    fn can_discard_bad_protected_record(&self) -> bool {
-        false
-    }
 
     /// Called once a record has been successfully decrypted, i.e. authenticated.
     /// Lets the handler react to a confirmed-genuine record (e.g. note that the
@@ -645,10 +649,6 @@ mod tests {
             let len = ciphertext.len() - 16;
             ciphertext.truncate(len);
             Ok(())
-        }
-
-        fn can_discard_bad_protected_record(&self) -> bool {
-            true
         }
     }
 

@@ -697,89 +697,64 @@ fn dtls12_bad_encrypted_prefix_does_not_drop_valid_tail() {
 }
 
 #[test]
-fn dtls12_relabelled_encrypted_handshake_failure_is_not_silently_discarded() {
+fn dtls12_buffered_finished_obeys_decryption_limit() {
+    check_buffered_finished(3);
+    check_buffered_finished(4);
+}
+
+fn check_buffered_finished(failures: usize) {
     let _ = env_logger::try_init();
 
     let client_cert = generate_self_signed_certificate().expect("gen client cert");
     let server_cert = generate_self_signed_certificate().expect("gen server cert");
     let config = dtls12_config();
-    let mut now = Instant::now();
+    let now = Instant::now();
 
     let mut client = Dtls::new_12(Arc::clone(&config), client_cert, now);
     client.set_active(true);
-
     let mut server = Dtls::new_12(config, server_cert, now);
     server.set_active(false);
 
-    client.handle_timeout(now).expect("client timeout start");
-    client.handle_timeout(now).expect("client arm flight 1");
-    let f1 = collect_packets(&mut client);
-    for p in &f1 {
-        server.handle_packet(p).expect("server recv ClientHello");
-    }
-
-    server.handle_timeout(now).expect("server arm flight 2");
-    let f2 = collect_packets(&mut server);
-    for p in &f2 {
-        client
-            .handle_packet(p)
-            .expect("client recv HelloVerifyRequest");
-    }
-
-    client.handle_timeout(now).expect("client arm flight 3");
-    let f3 = collect_packets(&mut client);
-    for p in &f3 {
-        server
-            .handle_packet(p)
-            .expect("server recv ClientHello with cookie");
-    }
-
-    server.handle_timeout(now).expect("server arm flight 4");
-    let f4 = collect_packets(&mut server);
-    for p in &f4 {
-        client.handle_packet(p).expect("client recv server flight");
-    }
-
-    now += Duration::from_millis(10);
-    client.handle_timeout(now).expect("client arm flight 5");
-    let mut f5 = collect_packets(&mut client);
-    assert!(!f5.is_empty(), "client should emit flight 5");
-
-    let mut relabelled = false;
-    let mut observed_error = None;
-    for p in &mut f5 {
-        let mut offset = 0;
-        while offset + 13 <= p.len() {
-            let epoch = u16::from_be_bytes([p[offset + 3], p[offset + 4]]);
-            let len = u16::from_be_bytes([p[offset + 11], p[offset + 12]]) as usize;
-            if p[offset] == 22 && epoch >= 1 {
-                p[offset] = 23;
-                relabelled = true;
-                break;
-            }
-            offset += 13 + len;
+    server.handle_timeout(now).expect("initialize server");
+    assert!(collect_packets(&mut server).is_empty());
+    client.handle_timeout(now).expect("start handshake");
+    let mut packets = collect_packets(&mut client);
+    // Exchange the first four flights, including the cookie retry.
+    for i in 0..4 {
+        let peer = if i % 2 == 0 { &mut server } else { &mut client };
+        let mut next = Vec::new();
+        for packet in packets {
+            peer.handle_packet(&packet).expect("handshake packet");
+            next.extend(collect_packets(peer));
         }
-
-        match server.handle_packet(p) {
-            Ok(()) => {}
-            Err(e) => {
-                observed_error = Some(e);
-                break;
-            }
-        }
+        packets = next;
     }
 
-    assert!(
-        relabelled,
-        "flight 5 should contain an encrypted Handshake record"
-    );
-    assert!(
-        matches!(
-            observed_error,
-            Some(dimpl::Error::CryptoError(_) | dimpl::Error::SecurityError(_))
-        ),
-        "relabeled encrypted handshake must remain fatal, got {observed_error:?}"
-    );
+    let flight = packets.concat();
+    let mut offset = 0;
+    while flight[offset] != 20 {
+        let len = u16::from_be_bytes([flight[offset + 11], flight[offset + 12]]);
+        offset += 13 + usize::from(len);
+    }
+    server
+        .handle_packet(&flight[..offset])
+        .expect("key exchange");
+    assert!(!drain_outputs(&mut server).connected);
+
+    // Buffer the protected records alongside ChangeCipherSpec until keys are enabled.
+    let (ccs, finished) = flight[offset..].split_at(14);
+    assert_eq!(finished[0], 22);
+    let mut relabelled = finished.to_vec();
+    relabelled[0] = 23;
+    let packet = [ccs, &relabelled.repeat(failures), finished].concat();
+    server.handle_packet(&packet).expect("discard bad records");
+    let output = drain_outputs(&mut server);
+    assert!(output.app_data.is_empty());
+    assert_eq!(output.connected, failures < 4);
+    if failures == 4 {
+        server.handle_packet(finished).expect("fresh datagram");
+        assert!(drain_outputs(&mut server).connected);
+    }
 }
 
 #[test]
