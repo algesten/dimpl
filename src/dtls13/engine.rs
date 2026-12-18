@@ -2235,12 +2235,20 @@ impl Engine {
         let all = self.queue_rx.split_off(index);
 
         for incoming in all {
-            let unhandled = incoming.into_records().filter(|r| !r.is_handled());
+            let mut failures = 0;
+            for record in incoming.into_records() {
+                if record.is_handled() {
+                    self.buffers_free.push(record.into_buffer());
+                    continue;
+                }
 
-            for record in unhandled {
                 let buf = record.into_buffer();
-                self.parse_packet(&buf)?;
+                let cs = self.cipher_suite;
+                let parsed = Incoming::parse_with_failures(&buf, self, cs, &mut failures);
                 self.buffers_free.push(buf);
+                if let Some(incoming) = parsed? {
+                    self.insert_incoming(incoming)?;
+                }
             }
         }
 
