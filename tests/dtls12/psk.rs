@@ -202,7 +202,7 @@ fn application_data_roundtrip(suite: Dtls12CipherSuite) {
 }
 
 #[test]
-fn psk_invalid_identity_fails_at_finished() {
+fn psk_invalid_identity_times_out() {
     let _ = env_logger::try_init();
 
     struct FailingResolver;
@@ -223,7 +223,7 @@ fn psk_invalid_identity_fails_at_finished() {
         .with_psk_server(None, Arc::new(FailingResolver))
         .build()
         .expect("server config should build");
-    let mut server = Dtls::new_12_psk(Arc::new(server_config), Instant::now());
+    let server = Dtls::new_12_psk(Arc::new(server_config), Instant::now());
 
     let client_config = dimpl::Config::builder()
         .with_psk_client(b"test_identity".to_vec(), Arc::new(PassingResolver))
@@ -232,78 +232,55 @@ fn psk_invalid_identity_fails_at_finished() {
     let mut client = Dtls::new_12_psk(Arc::new(client_config), Instant::now());
     client.set_active(true);
 
-    // Drive the handshake; expect a SecurityError from mismatched PSK keys.
-    let mut error_found = false;
+    assert_psk_timeout(client, server);
+}
+
+fn assert_psk_timeout(mut client: Dtls, mut server: Dtls) {
+    let mut now = Instant::now();
+    let mut saw_finished = false;
+    server.handle_timeout(now).expect("initialize server");
+    assert!(drain_outputs(&mut server).packets.is_empty());
     for _ in 0..60 {
-        if let Err(e) = client.handle_timeout(Instant::now()) {
-            assert!(
-                matches!(e, Error::SecurityError(_) | Error::CryptoError(_)),
-                "unexpected error: {e:?}"
-            );
-            error_found = true;
-            break;
+        match client.handle_timeout(now) {
+            Err(Error::Timeout(_)) => {
+                assert!(saw_finished, "client must reach the protected Finished");
+                return;
+            }
+            result => result.expect("client timer"),
         }
-        let co = drain_outputs(&mut client);
-        for p in &co.packets {
-            if let Err(e) = server.handle_packet(p) {
-                assert!(
-                    matches!(e, Error::SecurityError(_) | Error::CryptoError(_)),
-                    "unexpected error: {e:?}"
-                );
-                error_found = true;
-                break;
+        let mut outgoing = drain_outputs(&mut client);
+        assert!(!outgoing.connected);
+        let mut packets = VecDeque::from(outgoing.packets);
+        while let Some(packet) = packets.pop_front() {
+            saw_finished |= crate::common::parse_records(&packet)
+                .iter()
+                .any(|r| r.ctype == 22 && r.epoch == 1);
+            server
+                .handle_packet(&packet)
+                .expect("discard invalid Finished");
+            let reply = drain_outputs(&mut server);
+            assert!(!reply.connected);
+            for packet in reply.packets {
+                client.handle_packet(&packet).expect("server flight");
+                let next = drain_outputs(&mut client);
+                assert!(!next.connected);
+                outgoing.timeout = next.timeout;
+                packets.extend(next.packets);
             }
         }
-        if error_found {
-            break;
-        }
-        assert!(
-            !co.connected,
-            "client should not connect with mismatched PSK"
-        );
-
-        if let Err(e) = server.handle_timeout(Instant::now()) {
-            assert!(
-                matches!(e, Error::SecurityError(_) | Error::CryptoError(_)),
-                "unexpected error: {e:?}"
-            );
-            error_found = true;
-            break;
-        }
-        let so = drain_outputs(&mut server);
-        for p in &so.packets {
-            if let Err(e) = client.handle_packet(p) {
-                assert!(
-                    matches!(e, Error::SecurityError(_) | Error::CryptoError(_)),
-                    "unexpected error: {e:?}"
-                );
-                error_found = true;
-                break;
-            }
-        }
-        if error_found {
-            break;
-        }
-        assert!(
-            !so.connected,
-            "server should not connect with mismatched PSK"
-        );
+        now = outgoing.timeout.expect("client timer");
     }
-
-    assert!(
-        error_found,
-        "Expected SecurityError from PSK verification failure"
-    );
+    panic!("expected handshake timeout");
 }
 
 #[test]
-fn psk_mismatched_keys_fail_at_finished_via_mac() {
+fn psk_mismatched_keys_time_out() {
     for suite in PSK_SUITES {
-        mismatched_keys_fail_at_finished_via_mac(suite);
+        mismatched_keys_time_out(suite);
     }
 }
 
-fn mismatched_keys_fail_at_finished_via_mac(suite: Dtls12CipherSuite) {
+fn mismatched_keys_time_out(suite: Dtls12CipherSuite) {
     // Both resolvers return Some, so server.psk_valid stays Some(true) and
     // the defense-in-depth flag check is bypassed — any failure here must
     // come from the Finished MAC mismatch itself. Exercises the primary
@@ -328,7 +305,7 @@ fn mismatched_keys_fail_at_finished_via_mac(suite: Dtls12CipherSuite) {
         .with_psk_server(None, Arc::new(ZeroKey))
         .build()
         .expect("server config should build");
-    let mut server = Dtls::new_12_psk(Arc::new(server_config), Instant::now());
+    let server = Dtls::new_12_psk(Arc::new(server_config), Instant::now());
 
     let client_config = dimpl::Config::builder()
         .with_crypto_provider(psk_provider(suite))
@@ -338,67 +315,7 @@ fn mismatched_keys_fail_at_finished_via_mac(suite: Dtls12CipherSuite) {
     let mut client = Dtls::new_12_psk(Arc::new(client_config), Instant::now());
     client.set_active(true);
 
-    let mut error_found = false;
-    for _ in 0..60 {
-        if let Err(e) = client.handle_timeout(Instant::now()) {
-            assert!(
-                matches!(e, Error::SecurityError(_) | Error::CryptoError(_)),
-                "unexpected error: {e:?}"
-            );
-            error_found = true;
-            break;
-        }
-        let co = drain_outputs(&mut client);
-        for p in &co.packets {
-            if let Err(e) = server.handle_packet(p) {
-                assert!(
-                    matches!(e, Error::SecurityError(_) | Error::CryptoError(_)),
-                    "unexpected error: {e:?}"
-                );
-                error_found = true;
-                break;
-            }
-        }
-        if error_found {
-            break;
-        }
-        assert!(
-            !co.connected,
-            "client should not connect with mismatched PSK keys"
-        );
-
-        if let Err(e) = server.handle_timeout(Instant::now()) {
-            assert!(
-                matches!(e, Error::SecurityError(_) | Error::CryptoError(_)),
-                "unexpected error: {e:?}"
-            );
-            error_found = true;
-            break;
-        }
-        let so = drain_outputs(&mut server);
-        for p in &so.packets {
-            if let Err(e) = client.handle_packet(p) {
-                assert!(
-                    matches!(e, Error::SecurityError(_) | Error::CryptoError(_)),
-                    "unexpected error: {e:?}"
-                );
-                error_found = true;
-                break;
-            }
-        }
-        if error_found {
-            break;
-        }
-        assert!(
-            !so.connected,
-            "server should not connect with mismatched PSK keys"
-        );
-    }
-
-    assert!(
-        error_found,
-        "Expected SecurityError from Finished MAC mismatch"
-    );
+    assert_psk_timeout(client, server);
 }
 
 #[test]

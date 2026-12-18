@@ -1204,11 +1204,16 @@ impl Engine {
 
         for incoming in all {
             let unhandled = incoming.into_records().filter(|r| !r.is_handled());
+            let mut failures = 0;
+            let cs = self.cipher_suite;
 
             for record in unhandled {
                 let buf = record.into_buffer();
-                self.parse_packet(&buf)?;
+                let parsed = Incoming::parse_with_failures(&buf, self, cs, &mut failures);
                 self.buffers_free.push(buf);
+                if let Some(incoming) = parsed? {
+                    self.insert_incoming(incoming)?;
+                }
             }
         }
 
@@ -1434,10 +1439,6 @@ impl RecordHandler for Engine {
         nonce: Nonce,
     ) -> Result<(), Error> {
         Engine::decrypt_data(self, ciphertext, aad, nonce)
-    }
-
-    fn can_discard_bad_protected_record(&self) -> bool {
-        self.release_app_data
     }
 }
 

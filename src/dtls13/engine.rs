@@ -2236,11 +2236,16 @@ impl Engine {
 
         for incoming in all {
             let unhandled = incoming.into_records().filter(|r| !r.is_handled());
+            let mut failures = 0;
+            let cs = self.cipher_suite;
 
             for record in unhandled {
                 let buf = record.into_buffer();
-                self.parse_packet(&buf)?;
+                let parsed = Incoming::parse_with_failures(&buf, self, cs, &mut failures);
                 self.buffers_free.push(buf);
+                if let Some(incoming) = parsed? {
+                    self.insert_incoming(incoming)?;
+                }
             }
         }
 
@@ -3148,6 +3153,33 @@ mod tests {
             ack.extend_from_slice(&seq.to_be_bytes());
         }
         ack
+    }
+
+    #[test]
+    fn buffered_datagram_keeps_one_decryption_failure_budget() -> Result<(), InternalError> {
+        let mut engine = test_engine();
+        engine.set_cipher_suite(Dtls13CipherSuite::AES_128_GCM_SHA256);
+        let mut secret = Buf::new();
+        secret.extend_from_slice(&[0x42; 32]);
+        engine.install_handshake_keys(&secret, &secret)?;
+        engine.send_handshake_ack_epoch2(&[])?;
+        let valid = engine_packets(&mut engine, Instant::now()).concat();
+        let mut invalid = valid.clone();
+        *invalid.last_mut().expect("authentication tag") ^= 1;
+        let mut packet = invalid.repeat(4);
+        packet.extend_from_slice(&valid);
+
+        // Model the protected records left in one datagram after consuming ServerHello.
+        let incoming =
+            Incoming::parse_packet(&packet, &mut engine, None)?.expect("buffered records");
+        assert_eq!(incoming.records().len(), 5);
+        engine.queue_rx.push_back(incoming);
+        engine.enable_peer_encryption()?;
+        assert_eq!(engine.hs_expected_recv_seq, 0, "skip fifth record");
+
+        engine.parse_packet(&valid)?;
+        assert_eq!(engine.hs_expected_recv_seq, 1, "fresh datagram accepts ACK");
+        Ok(())
     }
 
     #[test]
