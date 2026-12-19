@@ -278,7 +278,8 @@ impl Config {
 
     /// Explicitly configured SRTP profiles, in the supplied order.
     ///
-    /// Returns `None` when the default list is used.
+    /// Returns `None` when the default list is used, or `Some(&[])` when
+    /// DTLS-SRTP is disabled.
     pub fn srtp_profiles(&self) -> Option<&[SrtpProfile]> {
         self.srtp_profiles.as_deref()
     }
@@ -287,11 +288,17 @@ impl Config {
         self.srtp_profiles().unwrap_or(SrtpProfile::ALL)
     }
 
-    pub(crate) fn validate_srtp_profile(&self, profile: SrtpProfile) -> Result<(), Error> {
+    pub(crate) fn validate_srtp_profile(
+        &self,
+        profile: Option<SrtpProfile>,
+    ) -> Result<SrtpProfile, Error> {
+        let Some(profile) = profile else {
+            return Err(SecurityError::ServerSelectedUnknownSrtpProfile.into());
+        };
         if !self.effective_srtp_profiles().contains(&profile) {
             return Err(SecurityError::ServerSelectedDisallowedSrtpProfile(profile).into());
         }
-        Ok(())
+        Ok(profile)
     }
 
     /// Allowed key exchange groups, filtered by the config's allow-list.
@@ -499,9 +506,13 @@ impl ConfigBuilder {
     /// Replace the default SRTP profile list with the supplied list and order.
     ///
     /// Clients advertise this order; servers select their first shared profile
-    /// in this order for both DTLS 1.2 and 1.3.
-    /// The list must be nonempty and contain no duplicates; otherwise
-    /// [`Self::build`] returns [`ConfigError::InvalidSrtpProfiles`].
+    /// in this order for both DTLS 1.2 and 1.3. Passing an empty slice disables
+    /// DTLS-SRTP: clients omit the `use_srtp` extension from ClientHello and
+    /// reject any server `use_srtp` extension, and servers do not negotiate
+    /// SRTP.
+    ///
+    /// The list must contain no duplicates; otherwise [`Self::build`] returns
+    /// [`ConfigError::InvalidSrtpProfiles`].
     ///
     /// When unset, [`SrtpProfile::ALL`] is used.
     ///
@@ -584,9 +595,8 @@ impl ConfigBuilder {
             return Err(ConfigError::InvalidFlightStartRto.into());
         }
         if let Some(profiles) = &self.srtp_profiles {
-            let is_empty = profiles.is_empty();
             let has_duplicates = (0..profiles.len()).any(|i| profiles[..i].contains(&profiles[i]));
-            if is_empty || has_duplicates {
+            if has_duplicates {
                 return Err(ConfigError::InvalidSrtpProfiles.into());
             }
         }
@@ -784,16 +794,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invalid_srtp_profile_lists_are_rejected() {
-        for profiles in [
-            &[][..],
-            &[SrtpProfile::AEAD_AES_256_GCM, SrtpProfile::AEAD_AES_256_GCM][..],
-        ] {
-            assert!(matches!(
-                Config::builder().srtp_profiles(profiles).build(),
-                Err(Error::ConfigError(ConfigError::InvalidSrtpProfiles))
-            ));
-        }
+    fn duplicate_srtp_profile_lists_are_rejected() {
+        assert!(matches!(
+            Config::builder()
+                .srtp_profiles(&[SrtpProfile::AEAD_AES_256_GCM, SrtpProfile::AEAD_AES_256_GCM])
+                .build(),
+            Err(Error::ConfigError(ConfigError::InvalidSrtpProfiles))
+        ));
+    }
+
+    #[test]
+    fn empty_srtp_profile_list_is_accepted() {
+        let config = Config::builder()
+            .srtp_profiles(&[])
+            .build()
+            .expect("empty srtp_profiles disables DTLS-SRTP");
+        assert_eq!(config.srtp_profiles(), Some(&[][..]));
+        assert_eq!(config.effective_srtp_profiles(), &[]);
     }
 
     #[test]

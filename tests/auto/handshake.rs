@@ -105,6 +105,29 @@ fn auto_disjoint_srtp_profiles_complete_without_srtp_keys() {
 }
 
 #[test]
+fn auto_empty_srtp_profiles_complete_without_srtp_keys() {
+    for (name, client_new, server_new) in SRTP_MODES {
+        for cookie in [false, true] {
+            for (client_profiles, server_profiles) in [
+                (Some(&[][..]), None),
+                (None, Some(&[][..])),
+                (Some(&[][..]), Some(&[][..])),
+            ] {
+                let (client, server) = handshake_with_srtp(
+                    client_new,
+                    server_new,
+                    client_profiles,
+                    server_profiles,
+                    cookie,
+                );
+                assert!(client.keying_material.is_none(), "{name}, cookie={cookie}");
+                assert!(server.keying_material.is_none(), "{name}, cookie={cookie}");
+            }
+        }
+    }
+}
+
+#[test]
 fn auto_client_to_dtls13_server() {
     //! An auto-sensing client should complete a full handshake against an
     //! explicit DTLS 1.3 server.

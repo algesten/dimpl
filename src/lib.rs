@@ -1119,6 +1119,229 @@ mod test {
     }
 
     #[test]
+    fn client_hello_omits_use_srtp_when_profiles_empty() {
+        type Constructor = fn(Arc<Config>, DtlsCertificate, Instant) -> Dtls;
+
+        for (constructor, dtls12) in [
+            (Dtls::new_12 as Constructor, true),
+            (Dtls::new_13 as Constructor, false),
+            (Dtls::new_auto as Constructor, false),
+        ] {
+            let config = Config::builder()
+                .mtu(1800)
+                .srtp_profiles(&[])
+                .build()
+                .expect("client config");
+            let cert = generate_self_signed_certificate().expect("client certificate");
+            let now = Instant::now();
+            let mut client = constructor(Arc::new(config), cert, now);
+            client.set_active(true);
+            client.handle_timeout(now).expect("start handshake");
+            let mut buffer = [0; 2048];
+            let mut packets = 0;
+            loop {
+                match client.poll_output(&mut buffer) {
+                    Output::Packet(packet) => {
+                        assert_eq!(packet[13], 1, "expected ClientHello");
+                        let body = &packet[25..];
+                        if dtls12 {
+                            let ch = dtls12::message::ClientHello::parse(body, 0)
+                                .expect("parse DTLS 1.2 ClientHello")
+                                .1;
+                            assert!(ch.srtp_profiles().is_none());
+                            assert!(!ch.extensions.iter().any(|ext| {
+                                ext.extension_type == dtls12::message::ExtensionType::UseSrtp
+                            }));
+                        } else {
+                            let ch =
+                                dtls13::message::ClientHello::parse_allow_unknown_suites(body, 0)
+                                    .expect("parse DTLS 1.3 or hybrid ClientHello")
+                                    .1;
+                            assert!(ch.srtp_profiles().is_none());
+                            assert!(!ch.extensions.iter().any(|ext| {
+                                ext.extension_type == dtls13::message::ExtensionType::UseSrtp
+                            }));
+                        }
+                        packets += 1;
+                    }
+                    Output::Timeout(_) => break,
+                    output => panic!("unexpected initial client output: {output:?}"),
+                }
+            }
+            assert_eq!(packets, 1, "expected one unfragmented ClientHello");
+        }
+    }
+
+    #[test]
+    fn client_hello_cookie_retry_omits_use_srtp_when_profiles_empty() {
+        type Constructor = fn(Arc<Config>, DtlsCertificate, Instant) -> Dtls;
+
+        let cases: &[(&str, Constructor, Constructor, bool)] = &[
+            ("1.2 to 1.2", Dtls::new_12, Dtls::new_12, true),
+            ("1.3 to 1.3", Dtls::new_13, Dtls::new_13, false),
+            ("auto to 1.2", Dtls::new_auto, Dtls::new_12, true),
+            ("auto to 1.3", Dtls::new_auto, Dtls::new_13, false),
+        ];
+
+        for &(name, client_new, server_new, dtls12_retry) in cases {
+            let client_config = Arc::new(
+                Config::builder()
+                    .mtu(2048)
+                    .srtp_profiles(&[])
+                    .build()
+                    .expect("client config"),
+            );
+            let server_config = Arc::new(
+                Config::builder()
+                    .mtu(2048)
+                    .use_server_cookie(true)
+                    .build()
+                    .expect("server config"),
+            );
+            let client_cert = generate_self_signed_certificate().expect("client certificate");
+            let server_cert = generate_self_signed_certificate().expect("server certificate");
+            let mut now = Instant::now();
+            let mut client = client_new(client_config, client_cert, now);
+            let mut server = server_new(server_config, server_cert, now);
+            client.set_active(true);
+            server.set_active(false);
+
+            let mut client_hellos = 0usize;
+            let mut client_connected = false;
+            let mut server_connected = false;
+            let mut client_packets = Vec::new();
+            let mut server_packets = Vec::new();
+            let mut buf = [0u8; 4096];
+
+            let drain_client = |client: &mut Dtls,
+                                buf: &mut [u8],
+                                client_packets: &mut Vec<Vec<u8>>,
+                                client_hellos: &mut usize,
+                                client_connected: &mut bool| {
+                loop {
+                    match client.poll_output(buf) {
+                        Output::Packet(pkt) => {
+                            // Plaintext epoch 0 handshake ClientHello
+                            if pkt.len() > 25 && pkt[0] == 22 && pkt[3..5] == [0, 0] && pkt[13] == 1
+                            {
+                                let body = &pkt[25..];
+                                let parse_as_12 = dtls12_retry && *client_hellos > 0
+                                    || (dtls12_retry && name == "1.2 to 1.2");
+                                if parse_as_12 {
+                                    let ch = dtls12::message::ClientHello::parse(body, 0)
+                                        .expect("parse DTLS 1.2 ClientHello")
+                                        .1;
+                                    assert!(ch.srtp_profiles().is_none(), "{name}");
+                                    assert!(
+                                        !ch.extensions.iter().any(|ext| {
+                                            ext.extension_type
+                                                == dtls12::message::ExtensionType::UseSrtp
+                                        }),
+                                        "{name}"
+                                    );
+                                } else {
+                                    let ch =
+                                        dtls13::message::ClientHello::parse_allow_unknown_suites(
+                                            body, 0,
+                                        )
+                                        .expect("parse DTLS 1.3 or hybrid ClientHello")
+                                        .1;
+                                    assert!(ch.srtp_profiles().is_none(), "{name}");
+                                    assert!(
+                                        !ch.extensions.iter().any(|ext| {
+                                            ext.extension_type
+                                                == dtls13::message::ExtensionType::UseSrtp
+                                        }),
+                                        "{name}"
+                                    );
+                                }
+                                *client_hellos += 1;
+                            }
+                            client_packets.push(pkt.to_vec());
+                        }
+                        Output::Connected => *client_connected = true,
+                        Output::KeyingMaterial(_, _) => {
+                            panic!("{name}: unexpected client SRTP keying material");
+                        }
+                        Output::Timeout(_) => break,
+                        _ => {}
+                    }
+                }
+            };
+
+            let drain_server = |server: &mut Dtls,
+                                buf: &mut [u8],
+                                server_packets: &mut Vec<Vec<u8>>,
+                                server_connected: &mut bool| {
+                loop {
+                    match server.poll_output(buf) {
+                        Output::Packet(pkt) => server_packets.push(pkt.to_vec()),
+                        Output::Connected => *server_connected = true,
+                        Output::KeyingMaterial(_, _) => {
+                            panic!("{name}: unexpected server SRTP keying material");
+                        }
+                        Output::Timeout(_) => break,
+                        _ => {}
+                    }
+                }
+            };
+
+            for _ in 0..100 {
+                client.handle_timeout(now).expect("client timeout");
+                drain_client(
+                    &mut client,
+                    &mut buf,
+                    &mut client_packets,
+                    &mut client_hellos,
+                    &mut client_connected,
+                );
+
+                server.handle_timeout(now).expect("server timeout");
+                drain_server(
+                    &mut server,
+                    &mut buf,
+                    &mut server_packets,
+                    &mut server_connected,
+                );
+
+                for pkt in client_packets.drain(..) {
+                    server.handle_packet(&pkt).expect("server handle_packet");
+                    drain_server(
+                        &mut server,
+                        &mut buf,
+                        &mut server_packets,
+                        &mut server_connected,
+                    );
+                }
+                for pkt in server_packets.drain(..) {
+                    client.handle_packet(&pkt).expect("client handle_packet");
+                    drain_client(
+                        &mut client,
+                        &mut buf,
+                        &mut client_packets,
+                        &mut client_hellos,
+                        &mut client_connected,
+                    );
+                }
+
+                if client_connected && server_connected {
+                    break;
+                }
+                now += std::time::Duration::from_millis(10);
+            }
+
+            assert!(
+                client_connected && server_connected,
+                "{name}: not connected"
+            );
+            assert_eq!(
+                client_hellos, 2,
+                "{name}: expected initial and cookie-retry ClientHello"
+            );
+        }
+    }
+
+    #[test]
     fn test_auto_sense_client_sends_hybrid_ch() {
         let mut dtls = new_instance_auto();
         dtls.set_active(true);
