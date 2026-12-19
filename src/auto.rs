@@ -174,10 +174,13 @@ impl HybridClientHello {
         ext_entries.push((EXT_SIGNATURE_ALGORITHMS, start, ext_buf.len()));
 
         // 5. use_srtp
-        let start = ext_buf.len();
-        let use_srtp = UseSrtpExtension::new(config.effective_srtp_profiles().iter().copied(), []);
-        use_srtp.serialize(&mut ext_buf);
-        ext_entries.push((EXT_USE_SRTP, start, ext_buf.len()));
+        let srtp_profiles = config.effective_srtp_profiles();
+        if !srtp_profiles.is_empty() {
+            let start = ext_buf.len();
+            let use_srtp = UseSrtpExtension::new(srtp_profiles.iter().copied(), []);
+            use_srtp.serialize(&mut ext_buf);
+            ext_entries.push((EXT_USE_SRTP, start, ext_buf.len()));
+        }
 
         // 6. ec_point_formats (DTLS 1.2 compat: uncompressed only)
         let start = ext_buf.len();

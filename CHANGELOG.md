@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Allow disabling DTLS-SRTP with empty `srtp_profiles` #229
   * Ignore stale plaintext handshakes after DTLS 1.3 connects #231
   * Stop reading a datagram after 4 of its records fail decryption #230
   * Ignore DTLS 1.2 handshake decryption failures #230

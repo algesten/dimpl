@@ -166,6 +166,13 @@ impl ServerHello {
         self.parsed_extensions.retry_group
     }
 
+    pub fn has_use_srtp(&self) -> bool {
+        self.extensions.as_ref().is_some_and(|exts| {
+            exts.iter()
+                .any(|ext| ext.extension_type == ExtensionType::UseSrtp)
+        })
+    }
+
     pub fn serialize(&self, source_buf: &[u8], output: &mut Buf) {
         output.extend_from_slice(&self.legacy_version.as_u16().to_be_bytes());
         self.random.serialize(output);

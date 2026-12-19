@@ -75,6 +75,22 @@ impl From<SrtpProfileId> for SrtpProfile {
     }
 }
 
+/// Server-selected SRTP protection profile from a `use_srtp` extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectedSrtpProfile {
+    Known(SrtpProfileId),
+    Unknown,
+}
+
+impl SelectedSrtpProfile {
+    pub fn into_profile(self) -> Option<SrtpProfile> {
+        match self {
+            Self::Known(profile) => Some(profile.into()),
+            Self::Unknown => None,
+        }
+    }
+}
+
 /// UseSrtp extension as defined in RFC 5764
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UseSrtpExtension {
@@ -144,6 +160,32 @@ impl UseSrtpExtension {
                 mki: ArrayVec::try_from(mki).unwrap_or_default(),
             },
         ))
+    }
+
+    /// Parse a server-selected `use_srtp` extension (RFC 5764 Section 4.1.1).
+    ///
+    /// A server MUST select a single protection profile (`profiles_length == 2`).
+    pub fn parse_selected(input: &[u8]) -> IResult<&[u8], SelectedSrtpProfile> {
+        let (input, profiles_length) = be_u16(input)?;
+        if profiles_length != 2 {
+            return Err(Err::Failure(Error::new(input, ErrorKind::LengthValue)));
+        }
+        let (input, value) = be_u16(input)?;
+        let selected = match value {
+            0x0001 => SelectedSrtpProfile::Known(SrtpProfileId::SRTP_AES128_CM_SHA1_80),
+            0x0007 => SelectedSrtpProfile::Known(SrtpProfileId::SRTP_AEAD_AES_128_GCM),
+            0x0008 => SelectedSrtpProfile::Known(SrtpProfileId::SRTP_AEAD_AES_256_GCM),
+            _ => SelectedSrtpProfile::Unknown,
+        };
+
+        // Parse MKI
+        let (input, mki_length) = be_u8(input)?;
+        let (input, _mki) = take(mki_length)(input)?;
+        if !input.is_empty() {
+            return Err(Err::Failure(Error::new(input, ErrorKind::LengthValue)));
+        }
+
+        Ok((input, selected))
     }
 
     pub fn serialize(&self, output: &mut Buf) {
@@ -279,5 +321,37 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn parse_selected_accepts_single_profile_and_rejects_other_lengths() {
+        let (rest, selected) =
+            UseSrtpExtension::parse_selected(&[0, 2, 0, 7, 0]).expect("known profile");
+        assert!(rest.is_empty());
+        assert_eq!(
+            selected,
+            SelectedSrtpProfile::Known(SrtpProfileId::SRTP_AEAD_AES_128_GCM)
+        );
+
+        let (rest, selected) =
+            UseSrtpExtension::parse_selected(&[0, 2, 0, 2, 0]).expect("unknown profile");
+        assert!(rest.is_empty());
+        assert_eq!(selected, SelectedSrtpProfile::Unknown);
+
+        for bytes in [
+            &[0, 0, 0][..],
+            &[0, 3, 0, 1, 0, 0][..],
+            &[0, 4, 0, 1, 0, 7, 0][..],
+            &[0, 2, 0, 1, 0, 0xFF][..],
+        ] {
+            let err = UseSrtpExtension::parse_selected(bytes).unwrap_err();
+            assert!(matches!(
+                err,
+                Err::Failure(Error {
+                    code: ErrorKind::LengthValue,
+                    ..
+                })
+            ));
+        }
     }
 }

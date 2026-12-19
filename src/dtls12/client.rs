@@ -530,15 +530,12 @@ impl State {
         let extended_master_secret = extensions
             .iter()
             .any(|ext| ext.extension_type == ExtensionType::ExtendedMasterSecret);
-        if let Some(profile) = server_hello
-            .srtp_profiles()
-            .and_then(|profiles| profiles.first())
-        {
-            client
+        if let Some(selected) = server_hello.selected_srtp_profile() {
+            let profile = client
                 .engine
                 .config()
-                .validate_srtp_profile((*profile).into())?;
-            client.negotiated_srtp_profile = Some((*profile).into());
+                .validate_srtp_profile(selected.into_profile())?;
+            client.negotiated_srtp_profile = Some(profile);
         }
 
         // Without extended master secret, in DTLS1.2 a security attack
@@ -1563,53 +1560,80 @@ mod tests {
     #[cfg(feature = "rcgen")]
     #[test]
     fn server_cannot_select_an_unoffered_srtp_profile() {
-        let config = Arc::new(
-            Config::builder()
-                .srtp_profiles(&[SrtpProfile::AES128_CM_SHA1_80])
-                .build()
-                .expect("client config"),
-        );
-        let cert =
-            crate::certificate::generate_self_signed_certificate().expect("client certificate");
-        let private_key = config
-            .crypto_provider()
-            .key_provider
-            .load_private_key(&cert.private_key)
-            .expect("client private key");
-        let engine = Engine::new(
-            config,
-            AuthMode::Certificate {
-                certificate: cert.certificate,
-                private_key,
-            },
-        );
-        let mut client = Client::new_with_engine(engine, Instant::now());
-        let mut body = vec![0xfe, 0xfd];
-        body.extend_from_slice(&[0; 32]);
-        body.push(0); // session_id
-        body.extend_from_slice(
-            &Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256
-                .as_u16()
-                .to_be_bytes(),
-        );
-        body.push(0); // compression
-        body.extend_from_slice(&[0, 13, 0, 23, 0, 0, 0, 14, 0, 5, 0, 2, 0, 7, 0]);
-        client
-            .engine
-            .parse_packet(&epoch0_handshake_packet(MessageType::ServerHello, 0, &body))
-            .expect("queue ServerHello selecting AES-128-GCM");
-
-        let err = State::AwaitServerHello
-            .await_server_hello(&mut client)
-            .expect_err("server must select an offered SRTP profile");
-        assert!(matches!(
-            err,
-            InternalError::Fatal(Error::SecurityError(
+        for (offered, selected_bytes, expected) in [
+            (
+                &[SrtpProfile::AES128_CM_SHA1_80][..],
+                [0, 2, 0, 7, 0],
                 crate::SecurityError::ServerSelectedDisallowedSrtpProfile(
-                    SrtpProfile::AEAD_AES_128_GCM
-                )
-            ))
-        ));
+                    SrtpProfile::AEAD_AES_128_GCM,
+                ),
+            ),
+            (
+                &[][..],
+                [0, 2, 0, 7, 0],
+                crate::SecurityError::ServerSelectedDisallowedSrtpProfile(
+                    SrtpProfile::AEAD_AES_128_GCM,
+                ),
+            ),
+            (
+                &[SrtpProfile::AES128_CM_SHA1_80][..],
+                [0, 2, 0, 2, 0],
+                crate::SecurityError::ServerSelectedUnknownSrtpProfile,
+            ),
+            (
+                &[][..],
+                [0, 2, 0, 2, 0],
+                crate::SecurityError::ServerSelectedUnknownSrtpProfile,
+            ),
+        ] {
+            let config = Arc::new(
+                Config::builder()
+                    .srtp_profiles(offered)
+                    .build()
+                    .expect("client config"),
+            );
+            let cert =
+                crate::certificate::generate_self_signed_certificate().expect("client certificate");
+            let private_key = config
+                .crypto_provider()
+                .key_provider
+                .load_private_key(&cert.private_key)
+                .expect("client private key");
+            let engine = Engine::new(
+                config,
+                AuthMode::Certificate {
+                    certificate: cert.certificate,
+                    private_key,
+                },
+            );
+            let mut client = Client::new_with_engine(engine, Instant::now());
+            let mut body = vec![0xfe, 0xfd];
+            body.extend_from_slice(&[0; 32]);
+            body.push(0); // session_id
+            body.extend_from_slice(
+                &Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256
+                    .as_u16()
+                    .to_be_bytes(),
+            );
+            body.push(0); // compression
+            body.extend_from_slice(&[0, 13, 0, 23, 0, 0, 0, 14, 0, 5]);
+            body.extend_from_slice(&selected_bytes);
+            client
+                .engine
+                .parse_packet(&epoch0_handshake_packet(MessageType::ServerHello, 0, &body))
+                .expect("queue ServerHello with use_srtp");
+
+            let err = State::AwaitServerHello
+                .await_server_hello(&mut client)
+                .expect_err("server must select an offered SRTP profile");
+            assert!(
+                matches!(
+                    err,
+                    InternalError::Fatal(Error::SecurityError(ref actual)) if *actual == expected
+                ),
+                "unexpected error: {err:?}",
+            );
+        }
     }
 
     #[test]
