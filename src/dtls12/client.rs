@@ -530,15 +530,18 @@ impl State {
         let extended_master_secret = extensions
             .iter()
             .any(|ext| ext.extension_type == ExtensionType::ExtendedMasterSecret);
-        if let Some(profile) = server_hello
-            .srtp_profiles()
-            .and_then(|profiles| profiles.first())
-        {
-            client
-                .engine
-                .config()
-                .validate_srtp_profile((*profile).into())?;
-            client.negotiated_srtp_profile = Some((*profile).into());
+        if let Some(profiles) = server_hello.srtp_profiles() {
+            if let Some(profile) = profiles.first() {
+                client
+                    .engine
+                    .config()
+                    .validate_srtp_profile((*profile).into())?;
+                client.negotiated_srtp_profile = Some((*profile).into());
+            } else if client.engine.config().effective_srtp_profiles().is_empty() {
+                return Err(
+                    Error::SecurityError(crate::SecurityError::UnexpectedUseSrtpExtension).into(),
+                );
+            }
         }
 
         // Without extended master secret, in DTLS1.2 a security attack
@@ -1561,11 +1564,14 @@ mod tests {
     }
 
     #[cfg(feature = "rcgen")]
-    #[test]
-    fn server_cannot_select_an_unoffered_srtp_profile() {
+    fn assert_server_cannot_select_srtp_profile(
+        offered: &[SrtpProfile],
+        selected_bytes: &[u8],
+        expected: crate::SecurityError,
+    ) {
         let config = Arc::new(
             Config::builder()
-                .srtp_profiles(&[SrtpProfile::AES128_CM_SHA1_80])
+                .srtp_profiles(offered)
                 .build()
                 .expect("client config"),
         );
@@ -1593,23 +1599,44 @@ mod tests {
                 .to_be_bytes(),
         );
         body.push(0); // compression
-        body.extend_from_slice(&[0, 13, 0, 23, 0, 0, 0, 14, 0, 5, 0, 2, 0, 7, 0]);
+        body.extend_from_slice(&[0, 13, 0, 23, 0, 0, 0, 14, 0, 5]);
+        body.extend_from_slice(selected_bytes);
         client
             .engine
             .parse_packet(&epoch0_handshake_packet(MessageType::ServerHello, 0, &body))
-            .expect("queue ServerHello selecting AES-128-GCM");
+            .expect("queue ServerHello with use_srtp");
 
         let err = State::AwaitServerHello
             .await_server_hello(&mut client)
             .expect_err("server must select an offered SRTP profile");
         assert!(matches!(
             err,
-            InternalError::Fatal(Error::SecurityError(
-                crate::SecurityError::ServerSelectedDisallowedSrtpProfile(
-                    SrtpProfile::AEAD_AES_128_GCM
-                )
-            ))
+            InternalError::Fatal(Error::SecurityError(ref actual)) if *actual == expected
         ));
+    }
+
+    #[cfg(feature = "rcgen")]
+    #[test]
+    fn server_cannot_select_an_unoffered_srtp_profile() {
+        assert_server_cannot_select_srtp_profile(
+            &[SrtpProfile::AES128_CM_SHA1_80],
+            &[0, 2, 0, 7, 0],
+            crate::SecurityError::ServerSelectedDisallowedSrtpProfile(
+                SrtpProfile::AEAD_AES_128_GCM,
+            ),
+        );
+        assert_server_cannot_select_srtp_profile(
+            &[],
+            &[0, 2, 0, 7, 0],
+            crate::SecurityError::ServerSelectedDisallowedSrtpProfile(
+                SrtpProfile::AEAD_AES_128_GCM,
+            ),
+        );
+        assert_server_cannot_select_srtp_profile(
+            &[],
+            &[0, 2, 0, 2, 0],
+            crate::SecurityError::UnexpectedUseSrtpExtension,
+        );
     }
 
     #[test]

@@ -447,6 +447,8 @@ pub enum SecurityError {
     ServerSelectedDisallowedDtls13CipherSuite(Dtls13CipherSuite),
     /// The server selected an SRTP profile that the client did not offer.
     ServerSelectedDisallowedSrtpProfile(SrtpProfile),
+    /// The server sent an unsolicited `use_srtp` extension.
+    UnexpectedUseSrtpExtension,
     /// DTLS 1.2 extended master secret was required but not negotiated.
     ExtendedMasterSecretNotNegotiated,
     /// No mutually acceptable cipher suite was found.
@@ -562,7 +564,7 @@ pub enum ConfigError {
     InvalidHandshakeTimeout,
     /// The initial flight RTO is zero or greater than 3650 days.
     InvalidFlightStartRto,
-    /// The SRTP profile list is empty or contains duplicates.
+    /// The SRTP profile list contains duplicates.
     InvalidSrtpProfiles,
     /// Cipher-suite filtering removed every available suite.
     NoCipherSuitesAfterFiltering,
@@ -1154,6 +1156,9 @@ impl fmt::Display for SecurityError {
             Self::ServerSelectedDisallowedSrtpProfile(profile) => {
                 write!(f, "server selected disallowed SRTP profile: {profile}")
             }
+            Self::UnexpectedUseSrtpExtension => {
+                write!(f, "server sent unsolicited use_srtp extension")
+            }
             Self::ExtendedMasterSecretNotNegotiated => {
                 write!(f, "extended master secret not negotiated")
             }
@@ -1271,10 +1276,7 @@ impl fmt::Display for ConfigError {
                 write!(f, "flight_start_rto must be nonzero and at most 3650 days")
             }
             Self::InvalidSrtpProfiles => {
-                write!(
-                    f,
-                    "srtp_profiles must be nonempty and contain no duplicates"
-                )
+                write!(f, "srtp_profiles must contain no duplicates")
             }
             Self::NoCipherSuitesAfterFiltering => write!(
                 f,

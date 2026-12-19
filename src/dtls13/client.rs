@@ -540,6 +540,13 @@ impl State {
                 .into());
             }
 
+            if has_unsolicited_use_srtp(client.engine.config(), server_hello.extensions.as_deref())
+            {
+                return Err(
+                    Error::SecurityError(crate::SecurityError::UnexpectedUseSrtpExtension).into(),
+                );
+            }
+
             debug!("Received HelloRetryRequest");
 
             client.hrr_selected_group = server_hello.retry_group();
@@ -640,6 +647,11 @@ impl State {
         if server_hello.extensions.is_none() {
             return Err(Error::IncompleteServerHello.into());
         }
+        if has_unsolicited_use_srtp(client.engine.config(), server_hello.extensions.as_deref()) {
+            return Err(
+                Error::SecurityError(crate::SecurityError::UnexpectedUseSrtpExtension).into(),
+            );
+        }
         if server_hello.selected_version() != Some(ProtocolVersion::DTLS1_3) {
             return Err(
                 Error::SecurityError(crate::SecurityError::ServerDidNotNegotiateDtls13).into(),
@@ -714,12 +726,18 @@ impl State {
             unreachable!()
         };
 
-        if let Some(profile) = ee.srtp_profiles().and_then(|profiles| profiles.first()) {
-            client
-                .engine
-                .config()
-                .validate_srtp_profile((*profile).into())?;
-            client.negotiated_srtp_profile = Some((*profile).into());
+        if let Some(profiles) = ee.srtp_profiles() {
+            if let Some(profile) = profiles.first() {
+                client
+                    .engine
+                    .config()
+                    .validate_srtp_profile((*profile).into())?;
+                client.negotiated_srtp_profile = Some((*profile).into());
+            } else if client.engine.config().effective_srtp_profiles().is_empty() {
+                return Err(
+                    Error::SecurityError(crate::SecurityError::UnexpectedUseSrtpExtension).into(),
+                );
+            }
         }
 
         client.engine.advance_peer_handshake_seq();
@@ -1279,17 +1297,17 @@ fn handshake_create_client_hello(
     });
 
     // 5. use_srtp extension
-    let srtp_start = ext_buf.len();
-    let use_srtp = UseSrtpExtension::new(
-        engine.config().effective_srtp_profiles().iter().copied(),
-        [],
-    );
-    use_srtp.serialize(&mut ext_buf);
-    let srtp_end = ext_buf.len();
-    extensions.push(Extension {
-        extension_type: ExtensionType::UseSrtp,
-        extension_data_range: srtp_start..srtp_end,
-    });
+    let srtp_profiles = engine.config().effective_srtp_profiles();
+    if !srtp_profiles.is_empty() {
+        let srtp_start = ext_buf.len();
+        let use_srtp = UseSrtpExtension::new(srtp_profiles.iter().copied(), []);
+        use_srtp.serialize(&mut ext_buf);
+        let srtp_end = ext_buf.len();
+        extensions.push(Extension {
+            extension_type: ExtensionType::UseSrtp,
+            extension_data_range: srtp_start..srtp_end,
+        });
+    }
 
     // 6. cookie extension (echo from HRR if present)
     if let Some(cookie_range) = cookie_range {
@@ -1344,6 +1362,14 @@ fn handshake_create_client_hello(
 
     client_hello.serialize(&ext_buf, body);
     Ok(())
+}
+
+fn has_unsolicited_use_srtp(config: &crate::Config, extensions: Option<&[Extension]>) -> bool {
+    config.effective_srtp_profiles().is_empty()
+        && extensions.is_some_and(|exts| {
+            exts.iter()
+                .any(|ext| ext.extension_type == ExtensionType::UseSrtp)
+        })
 }
 
 pub(crate) fn handshake_create_certificate(
@@ -1579,33 +1605,102 @@ mod tests {
         packet
     }
 
-    #[test]
-    fn server_cannot_select_an_unoffered_srtp_profile() {
+    fn assert_server_cannot_select_srtp_profile(
+        offered: &[SrtpProfile],
+        selected_bytes: &[u8],
+        expected: SecurityError,
+    ) {
         let config = Config::builder()
-            .srtp_profiles(&[SrtpProfile::AES128_CM_SHA1_80])
+            .srtp_profiles(offered)
             .build()
             .expect("client config");
         let cert = generate_self_signed_certificate().expect("client certificate");
         let engine = Engine::new(Arc::new(config), cert);
         let mut client = Client::new_with_engine(engine, Instant::now());
+        let mut body = vec![0, 9, 0, 14, 0, 5];
+        body.extend_from_slice(selected_bytes);
         client
             .engine
             .parse_packet(&epoch0_handshake_packet(
                 MessageType::EncryptedExtensions,
                 0,
-                &[0, 9, 0, 14, 0, 5, 0, 2, 0, 7, 0],
+                &body,
             ))
-            .expect("queue EncryptedExtensions selecting AES-128-GCM");
+            .expect("queue EncryptedExtensions with use_srtp");
 
         let err = State::AwaitEncryptedExtensions
             .await_encrypted_extensions(&mut client)
             .expect_err("server must select an offered SRTP profile");
         assert!(matches!(
             err,
-            InternalError::Fatal(Error::SecurityError(
-                SecurityError::ServerSelectedDisallowedSrtpProfile(SrtpProfile::AEAD_AES_128_GCM)
-            ))
+            InternalError::Fatal(Error::SecurityError(ref actual)) if *actual == expected
         ));
+    }
+
+    #[test]
+    fn server_cannot_select_an_unoffered_srtp_profile() {
+        assert_server_cannot_select_srtp_profile(
+            &[SrtpProfile::AES128_CM_SHA1_80],
+            &[0, 2, 0, 7, 0],
+            SecurityError::ServerSelectedDisallowedSrtpProfile(SrtpProfile::AEAD_AES_128_GCM),
+        );
+        assert_server_cannot_select_srtp_profile(
+            &[],
+            &[0, 2, 0, 7, 0],
+            SecurityError::ServerSelectedDisallowedSrtpProfile(SrtpProfile::AEAD_AES_128_GCM),
+        );
+        assert_server_cannot_select_srtp_profile(
+            &[],
+            &[0, 2, 0, 2, 0],
+            SecurityError::UnexpectedUseSrtpExtension,
+        );
+    }
+
+    #[test]
+    fn server_hello_and_hrr_reject_unsolicited_use_srtp() {
+        for is_hrr in [false, true] {
+            let config = Config::builder()
+                .srtp_profiles(&[])
+                .build()
+                .expect("client config");
+            let cert = generate_self_signed_certificate().expect("client certificate");
+            let engine = Engine::new(Arc::new(config), cert);
+            let mut client = Client::new_with_engine(engine, Instant::now());
+
+            let mut body = vec![0xfe, 0xfd];
+            if is_hrr {
+                body.extend_from_slice(&crate::dtls13::message::HRR_RANDOM);
+            } else {
+                body.extend_from_slice(&[0; 32]);
+            }
+            body.push(0); // legacy_session_id
+            body.extend_from_slice(&Dtls13CipherSuite::AES_128_GCM_SHA256.as_u16().to_be_bytes());
+            body.push(0); // legacy_compression_method
+            let exts = [
+                0, 43, 0, 2, 0xfe, 0xfc, // supported_versions
+                0, 14, 0, 5, 0, 2, 0, 7, 0, // use_srtp
+            ];
+            body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+            body.extend_from_slice(&exts);
+
+            client
+                .engine
+                .parse_packet(&epoch0_handshake_packet(MessageType::ServerHello, 0, &body))
+                .expect("queue ServerHello/HRR with use_srtp");
+
+            let err = State::AwaitServerHello
+                .await_server_hello(&mut client)
+                .expect_err("unsolicited use_srtp in ServerHello/HRR must be rejected");
+            assert!(
+                matches!(
+                    err,
+                    InternalError::Fatal(Error::SecurityError(
+                        SecurityError::UnexpectedUseSrtpExtension
+                    ))
+                ),
+                "is_hrr={is_hrr}: unexpected error: {err:?}",
+            );
+        }
     }
 
     #[test]

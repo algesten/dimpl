@@ -92,10 +92,13 @@ impl ClientHello {
         ranges.push((ExtensionType::SignatureAlgorithms, start_pos, buf.len()));
 
         // Add use_srtp extension for DTLS-SRTP support
-        let use_srtp = UseSrtpExtension::new(config.effective_srtp_profiles().iter().copied(), []);
-        let start_pos = buf.len();
-        use_srtp.serialize(buf);
-        ranges.push((ExtensionType::UseSrtp, start_pos, buf.len()));
+        let srtp_profiles = config.effective_srtp_profiles();
+        if !srtp_profiles.is_empty() {
+            let use_srtp = UseSrtpExtension::new(srtp_profiles.iter().copied(), []);
+            let start_pos = buf.len();
+            use_srtp.serialize(buf);
+            ranges.push((ExtensionType::UseSrtp, start_pos, buf.len()));
+        }
 
         // // Add session_ticket extension (empty)
         // let start_pos = buf.len();
