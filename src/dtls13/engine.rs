@@ -464,11 +464,11 @@ impl Engine {
             return Err(Error::RenegotiationAttempt);
         }
 
-        // No flight reaches this far past the message we wait for. Queued, the
-        // fragment would hold its slot for the rest of the handshake.
+        // Only initial handshake flights have this bound. Post-handshake
+        // tickets and KeyUpdates may arrive further out of order.
         let seq = handshake.header.message_seq;
         let seq_ahead = seq.saturating_sub(self.peer_handshake_seq_no);
-        if seq_ahead > MAX_HANDSHAKE_SEQ_AHEAD {
+        if !self.release_app_data && seq_ahead > MAX_HANDSHAKE_SEQ_AHEAD {
             self.recycle_incoming(incoming);
             return Ok(false);
         }
@@ -547,35 +547,6 @@ impl Engine {
         Ok(is_client_hello)
     }
 
-    fn insert_incoming_non_handshake(&mut self, incoming: Incoming) -> Result<(), Error> {
-        let first = incoming.first();
-        let seq_current = first.record().sequence;
-
-        let search_result = self
-            .queue_rx
-            .binary_search_by_key(&seq_current, |item| item.first().record().sequence);
-
-        match search_result {
-            Err(index) => {
-                // A record sequence number does not say what the handshake
-                // needs first, so nothing queued makes way for this record.
-                if self.make_room(false) {
-                    self.queue_rx.insert(index, incoming);
-                } else {
-                    self.recycle_incoming(incoming);
-                }
-            }
-            Ok(_) => {
-                // Duplicate - silently drop. For encrypted records (epoch >= 2) the replay
-                // window filters most duplicates, but undecrypted ciphertext records can
-                // reach here before enable_peer_encryption is called.
-                self.recycle_incoming(incoming);
-            }
-        }
-
-        Ok(())
-    }
-
     /// Whether the queue has room for another entry.
     ///
     /// Until the peer's keys are installed nothing queued is authenticated, so
@@ -601,6 +572,29 @@ impl Engine {
         }
 
         true
+    }
+
+    fn insert_incoming_non_handshake(&mut self, incoming: Incoming) -> Result<(), Error> {
+        let first = incoming.first();
+        let seq_current = first.record().sequence;
+
+        let search_result = self
+            .queue_rx
+            .binary_search_by_key(&seq_current, |item| item.first().record().sequence);
+
+        match search_result {
+            // Record order alone cannot justify evicting a queued entry.
+            Err(index) if self.make_room(false) => self.queue_rx.insert(index, incoming),
+            Err(_) => self.recycle_incoming(incoming),
+            Ok(_) => {
+                // Duplicate - silently drop. For encrypted records (epoch >= 2) the replay
+                // window filters most duplicates, but undecrypted ciphertext records can
+                // reach here before enable_peer_encryption is called.
+                self.recycle_incoming(incoming);
+            }
+        }
+
+        Ok(())
     }
 
     fn recycle_incoming(&mut self, incoming: Incoming) {
@@ -2763,14 +2757,6 @@ mod tests {
         Engine::new(config, cert)
     }
 
-    /// An empty plaintext Certificate fragment at epoch 0.
-    fn plaintext_handshake(seq: u16) -> Vec<u8> {
-        let mut packet = vec![22, 0xFE, 0xFD, 0, 0, 0, 0, 0, 0, 0, 1, 0, 12, 11, 0, 0, 0];
-        packet.extend_from_slice(&seq.to_be_bytes());
-        packet.extend_from_slice(&[0; 6]);
-        packet
-    }
-
     #[test]
     fn fragment_too_far_ahead_is_not_queued() {
         let mut engine = test_engine();
@@ -2786,6 +2772,14 @@ mod tests {
             .parse_packet(&plaintext_handshake(furthest))
             .expect("queue last fragment a flight reaches");
         assert_eq!(engine.queue_rx.len(), 1);
+    }
+
+    /// An empty plaintext Certificate fragment at epoch 0.
+    fn plaintext_handshake(seq: u16) -> Vec<u8> {
+        let mut packet = vec![22, 0xFE, 0xFD, 0, 0, 0, 0, 0, 0, 0, 1, 0, 12, 11, 0, 0, 0];
+        packet.extend_from_slice(&seq.to_be_bytes());
+        packet.extend_from_slice(&[0; 6]);
+        packet
     }
 
     #[test]
@@ -3417,6 +3411,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn full_queue_does_not_ack_fresh_message_beside_old_ticket() {
+        assert!(acks_fresh_update_beside_old_ticket(false, 1));
+        assert!(
+            !acks_fresh_update_beside_old_ticket(true, 1),
+            "ACK must not retire a fresh KeyUpdate that the receiver dropped"
+        );
+    }
+
     /// Whether a client ACKs a record that carries a processed ticket and a
     /// fresh KeyUpdate.
     fn acks_fresh_update_beside_old_ticket(queue_is_full: bool, update_seq: u16) -> bool {
@@ -3457,15 +3460,6 @@ mod tests {
         });
         assert!(!acked || queued, "ACK retired a discarded KeyUpdate");
         acked
-    }
-
-    #[test]
-    fn full_queue_does_not_ack_fresh_message_beside_old_ticket() {
-        assert!(acks_fresh_update_beside_old_ticket(false, 1));
-        assert!(
-            !acks_fresh_update_beside_old_ticket(true, 1),
-            "ACK must not retire a fresh KeyUpdate that the receiver dropped"
-        );
     }
 
     #[test]

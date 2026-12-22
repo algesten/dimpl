@@ -373,6 +373,33 @@ impl Engine {
         Ok(is_client_hello)
     }
 
+    /// Whether the queue has room for another entry.
+    ///
+    /// Until the peer's keys are installed nothing queued is authenticated, so
+    /// a full queue may give up its last entry for a fragment the handshake
+    /// reaches sooner. Otherwise the caller drops the datagram, like one lost
+    /// in transit.
+    fn make_room(&mut self, may_evict_last: bool) -> bool {
+        if self.queue_rx.len() < self.config.max_queue_rx() {
+            return true;
+        }
+
+        if self.peer_encryption_enabled || !may_evict_last {
+            debug!(
+                "Receive queue full (max {}): {:?}",
+                self.config.max_queue_rx(),
+                self.queue_rx
+            );
+            return false;
+        }
+
+        if let Some(last) = self.queue_rx.pop_back() {
+            self.recycle_incoming(last);
+        }
+
+        true
+    }
+
     fn insert_incoming_non_handshake(&mut self, incoming: Incoming) -> Result<(), Error> {
         let first = incoming.first();
         let seq_current = first.record().sequence;
@@ -406,15 +433,9 @@ impl Engine {
             .binary_search_by_key(&seq_current, |item| item.first().record().sequence);
 
         match search_result {
-            Err(index) => {
-                // A record sequence number does not say what the handshake
-                // needs first, so nothing queued makes way for this record.
-                if self.make_room(false) {
-                    self.queue_rx.insert(index, incoming);
-                } else {
-                    self.recycle_incoming(incoming);
-                }
-            }
+            // Record order alone cannot justify evicting a queued entry.
+            Err(index) if self.make_room(false) => self.queue_rx.insert(index, incoming),
+            Err(_) => self.recycle_incoming(incoming),
             Ok(_) => {
                 // Exact duplicate. For epoch 0 these come from resends. Before
                 // peer encryption is enabled, epoch-1 records are queued
@@ -427,33 +448,6 @@ impl Engine {
         }
 
         Ok(())
-    }
-
-    /// Whether the queue has room for another entry.
-    ///
-    /// Until the peer's keys are installed nothing queued is authenticated, so
-    /// a full queue may give up its last entry for a fragment the handshake
-    /// reaches sooner. Otherwise the caller drops the datagram, like one lost
-    /// in transit.
-    fn make_room(&mut self, may_evict_last: bool) -> bool {
-        if self.queue_rx.len() < self.config.max_queue_rx() {
-            return true;
-        }
-
-        if self.peer_encryption_enabled || !may_evict_last {
-            debug!(
-                "Receive queue full (max {}): {:?}",
-                self.config.max_queue_rx(),
-                self.queue_rx
-            );
-            return false;
-        }
-
-        if let Some(last) = self.queue_rx.pop_back() {
-            self.recycle_incoming(last);
-        }
-
-        true
     }
 
     fn recycle_incoming(&mut self, incoming: Incoming) {
