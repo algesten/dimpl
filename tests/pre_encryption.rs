@@ -233,9 +233,11 @@ fn assert_handshake_completion_rejects_old_epoch(dtls13: bool, to_server: bool, 
         packet[..length].to_vec()
     };
     // Buffer a future message. A high record sequence lets DTLS 1.2's CCS
-    // sort ahead of it, so the genuine handshake can reach completion.
+    // sort ahead of it, so the genuine handshake can reach completion. Its
+    // message sequence is past every genuine message, yet near enough to the
+    // awaited one to be buffered.
     invalid[5..11].copy_from_slice(&0xff00u64.to_be_bytes()[2..]);
-    invalid[17..19].copy_from_slice(&0xff00u16.to_be_bytes());
+    invalid[17..19].copy_from_slice(&7u16.to_be_bytes());
     let result = destination.handle_packet(&invalid);
     drain(destination, observed);
     result.expect("buffer future plaintext while the handshake is in progress");

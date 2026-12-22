@@ -112,7 +112,7 @@ impl Config {
         self.mtu
     }
 
-    /// Max amount of incoming packets to buffer before rejecting more input.
+    /// Max amount of incoming packets to buffer before dropping more input.
     #[inline(always)]
     pub fn max_queue_rx(&self) -> usize {
         self.max_queue_rx
@@ -354,7 +354,7 @@ impl ConfigBuilder {
         self
     }
 
-    /// Set the max amount of incoming packets to buffer before rejecting more input.
+    /// Set the max amount of incoming packets to buffer before dropping more input.
     ///
     /// Defaults to 30.
     pub fn max_queue_rx(mut self, max_queue_rx: usize) -> Self {
