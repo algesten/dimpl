@@ -278,13 +278,21 @@ impl Config {
 
     /// Explicitly configured SRTP profiles, in the supplied order.
     ///
-    /// Returns `None` when the default list is used.
+    /// Returns `None` when the default list is used, or `Some(&[])` when
+    /// DTLS-SRTP is disabled.
     pub fn srtp_profiles(&self) -> Option<&[SrtpProfile]> {
         self.srtp_profiles.as_deref()
     }
 
     pub(crate) fn effective_srtp_profiles(&self) -> &[SrtpProfile] {
         self.srtp_profiles().unwrap_or(SrtpProfile::ALL)
+    }
+
+    pub(crate) fn validate_use_srtp(&self, present: bool) -> Result<(), Error> {
+        if present && self.effective_srtp_profiles().is_empty() {
+            return Err(SecurityError::UnexpectedUseSrtpExtension.into());
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_srtp_profile(&self, profile: SrtpProfile) -> Result<(), Error> {
@@ -500,7 +508,8 @@ impl ConfigBuilder {
     ///
     /// Clients advertise this order; servers select their first shared profile
     /// in this order for both DTLS 1.2 and 1.3.
-    /// The list must be nonempty and contain no duplicates; otherwise
+    /// An empty list disables DTLS-SRTP.
+    /// The list must contain no duplicates; otherwise
     /// [`Self::build`] returns [`ConfigError::InvalidSrtpProfiles`].
     ///
     /// When unset, [`SrtpProfile::ALL`] is used.
@@ -584,9 +593,8 @@ impl ConfigBuilder {
             return Err(ConfigError::InvalidFlightStartRto.into());
         }
         if let Some(profiles) = &self.srtp_profiles {
-            let is_empty = profiles.is_empty();
             let has_duplicates = (0..profiles.len()).any(|i| profiles[..i].contains(&profiles[i]));
-            if is_empty || has_duplicates {
+            if has_duplicates {
                 return Err(ConfigError::InvalidSrtpProfiles.into());
             }
         }
@@ -784,16 +792,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invalid_srtp_profile_lists_are_rejected() {
-        for profiles in [
-            &[][..],
-            &[SrtpProfile::AEAD_AES_256_GCM, SrtpProfile::AEAD_AES_256_GCM][..],
-        ] {
-            assert!(matches!(
-                Config::builder().srtp_profiles(profiles).build(),
-                Err(Error::ConfigError(ConfigError::InvalidSrtpProfiles))
-            ));
-        }
+    fn duplicate_srtp_profile_lists_are_rejected() {
+        assert!(matches!(
+            Config::builder()
+                .srtp_profiles(&[SrtpProfile::AEAD_AES_256_GCM, SrtpProfile::AEAD_AES_256_GCM])
+                .build(),
+            Err(Error::ConfigError(ConfigError::InvalidSrtpProfiles))
+        ));
     }
 
     #[test]
