@@ -941,3 +941,70 @@ fn dtls13_handshake_timeout_aborts() {
         elapsed
     );
 }
+
+#[test]
+fn dtls13_recovers_from_losing_any_server_flight_datagram() {
+    let _ = env_logger::try_init();
+
+    let mut lost = 0;
+    loop {
+        let flight_len = handshake_losing_server_datagram(lost);
+        assert!(
+            flight_len >= 3,
+            "Server flight should span several datagrams"
+        );
+        lost += 1;
+        if lost == flight_len {
+            break;
+        }
+    }
+}
+
+/// Complete a handshake that loses one datagram of the server's flight once.
+///
+/// Returns the number of datagrams in the flight.
+fn handshake_losing_server_datagram(lost: usize) -> usize {
+    use dimpl::certificate::generate_self_signed_certificate;
+
+    let client_cert = generate_self_signed_certificate().expect("gen client cert");
+    let server_cert = generate_self_signed_certificate().expect("gen server cert");
+
+    let config = dtls13_config_with_mtu(300);
+    let mut now = Instant::now();
+    let deadline = now + Duration::from_secs(5);
+
+    let mut client = Dtls::new_13(Arc::clone(&config), client_cert, now);
+    client.set_active(true);
+    let mut server = Dtls::new_13(config, server_cert, now);
+    server.set_active(false);
+
+    let mut client_connected = false;
+    let mut server_connected = false;
+    let mut flight_len = None;
+
+    while !(client_connected && server_connected) {
+        assert!(
+            now < deadline,
+            "Handshake should recover from losing datagram {lost} of {flight_len:?}"
+        );
+
+        client.handle_timeout(now).expect("client timeout");
+        let client_out = drain_outputs(&mut client);
+        client_connected |= client_out.connected;
+        deliver_packets(&client_out.packets, &mut server);
+
+        server.handle_timeout(now).expect("server timeout");
+        let mut server_out = drain_outputs(&mut server);
+        server_connected |= server_out.connected;
+        // The HelloRetryRequest before the flight is a single datagram.
+        if flight_len.is_none() && server_out.packets.len() > 1 {
+            flight_len = Some(server_out.packets.len());
+            server_out.packets.remove(lost);
+        }
+        deliver_packets(&server_out.packets, &mut client);
+
+        now += Duration::from_millis(10);
+    }
+
+    flight_len.expect("server flight")
+}

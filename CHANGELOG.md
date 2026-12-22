@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Fix DTLS 1.3 handshake stall when the last datagram of a server flight is lost #234
   * Ignore stale plaintext handshakes after DTLS 1.3 connects #231
   * Stop reading a datagram after 4 of its records fail decryption #230
   * Ignore DTLS 1.2 handshake decryption failures #230
