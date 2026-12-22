@@ -32,8 +32,6 @@ pub enum Error {
     SecurityError(SecurityError),
     /// PSK (Pre-Shared Key) error.
     PskError(PskError),
-    /// Incoming queue exceeded capacity.
-    ReceiveQueueFull,
     /// Outgoing queue exceeded capacity.
     TransmitQueueFull,
     /// A saved DTLS 1.3 handshake record exhausted its bounded transmission history.
@@ -794,7 +792,6 @@ impl fmt::Display for Error {
             Error::CertificateError(err) => write!(f, "certificate error: {err}"),
             Error::SecurityError(err) => write!(f, "security error: {err}"),
             Error::PskError(err) => write!(f, "psk error: {err}"),
-            Error::ReceiveQueueFull => write!(f, "receive queue full"),
             Error::TransmitQueueFull => write!(f, "transmit queue full"),
             Error::TransmitHistoryFull => write!(f, "transmit record-number history full"),
             Error::IncompleteServerHello => write!(f, "incomplete ServerHello"),
