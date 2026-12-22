@@ -3419,7 +3419,7 @@ mod tests {
 
     /// Whether a client ACKs a record that carries a processed ticket and a
     /// fresh KeyUpdate.
-    fn acks_fresh_update_beside_old_ticket(queue_is_full: bool) -> bool {
+    fn acks_fresh_update_beside_old_ticket(queue_is_full: bool, update_seq: u16) -> bool {
         let now = Instant::now();
         let mut sender = protected_test_engine();
         let mut peer = protected_test_engine();
@@ -3430,7 +3430,7 @@ mod tests {
             .create_ciphertext_record(ContentType::Handshake, epoch, false, |fragment| {
                 for (msg_type, seq) in [MessageType::NewSessionTicket, MessageType::KeyUpdate]
                     .into_iter()
-                    .zip(0u16..)
+                    .zip([0, update_seq])
                 {
                     fragment.push(msg_type.as_u8());
                     fragment.extend_from_slice(&1u32.to_be_bytes()[1..]); // length
@@ -3449,16 +3449,29 @@ mod tests {
         peer.parse_packet(&packet)
             .expect("receive old ticket and fresh update");
 
-        !engine_packets(&mut peer, now).is_empty()
+        let acked = !engine_packets(&mut peer, now).is_empty();
+        let queued = peer.queue_rx.iter().any(|entry| {
+            entry.first().first_handshake().is_some_and(|h| {
+                h.header.msg_type == MessageType::KeyUpdate && h.header.message_seq == update_seq
+            })
+        });
+        assert!(!acked || queued, "ACK retired a discarded KeyUpdate");
+        acked
     }
 
     #[test]
     fn full_queue_does_not_ack_fresh_message_beside_old_ticket() {
-        assert!(acks_fresh_update_beside_old_ticket(false));
+        assert!(acks_fresh_update_beside_old_ticket(false, 1));
         assert!(
-            !acks_fresh_update_beside_old_ticket(true),
+            !acks_fresh_update_beside_old_ticket(true, 1),
             "ACK must not retire a fresh KeyUpdate that the receiver dropped"
         );
+    }
+
+    #[test]
+    fn reordered_update_beside_old_ticket_is_retained_if_acked() {
+        // Tickets 1 through 9 are still in transit.
+        acks_fresh_update_beside_old_ticket(false, 10);
     }
 
     fn key_update_ack_after_retransmission(lost: bool) {
