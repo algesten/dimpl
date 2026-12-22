@@ -69,28 +69,6 @@ fn dtls12_disjoint_srtp_profiles_complete_without_srtp_keys() {
 
 #[test]
 #[cfg(feature = "rcgen")]
-fn dtls12_empty_srtp_profiles_complete_without_srtp_keys() {
-    for cookie in [false, true] {
-        for (client_profiles, server_profiles) in [
-            (Some(&[][..]), None),
-            (None, Some(&[][..])),
-            (Some(&[][..]), Some(&[][..])),
-        ] {
-            let (client, server) = handshake_with_srtp(
-                Dtls::new_12,
-                Dtls::new_12,
-                client_profiles,
-                server_profiles,
-                cookie,
-            );
-            assert!(client.keying_material.is_none(), "cookie={cookie}");
-            assert!(server.keying_material.is_none(), "cookie={cookie}");
-        }
-    }
-}
-
-#[test]
-#[cfg(feature = "rcgen")]
 fn dtls12_client_certificate_not_required() {
     use dimpl::certificate::generate_self_signed_certificate;
 

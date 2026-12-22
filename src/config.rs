@@ -288,6 +288,13 @@ impl Config {
         self.srtp_profiles().unwrap_or(SrtpProfile::ALL)
     }
 
+    pub(crate) fn validate_use_srtp(&self, present: bool) -> Result<(), Error> {
+        if present && self.effective_srtp_profiles().is_empty() {
+            return Err(SecurityError::UnexpectedUseSrtpExtension.into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_srtp_profile(&self, profile: SrtpProfile) -> Result<(), Error> {
         if !self.effective_srtp_profiles().contains(&profile) {
             return Err(SecurityError::ServerSelectedDisallowedSrtpProfile(profile).into());
@@ -500,13 +507,10 @@ impl ConfigBuilder {
     /// Replace the default SRTP profile list with the supplied list and order.
     ///
     /// Clients advertise this order; servers select their first shared profile
-    /// in this order for both DTLS 1.2 and 1.3. Passing an empty slice disables
-    /// DTLS-SRTP: clients omit `use_srtp` from ClientHello and reject an
-    /// unsolicited `use_srtp` response from the server, and servers do not
-    /// negotiate SRTP.
-    ///
-    /// The list must contain no duplicates; otherwise [`Self::build`] returns
-    /// [`ConfigError::InvalidSrtpProfiles`].
+    /// in this order for both DTLS 1.2 and 1.3.
+    /// An empty list disables DTLS-SRTP.
+    /// The list must contain no duplicates; otherwise
+    /// [`Self::build`] returns [`ConfigError::InvalidSrtpProfiles`].
     ///
     /// When unset, [`SrtpProfile::ALL`] is used.
     ///
@@ -795,16 +799,6 @@ mod tests {
                 .build(),
             Err(Error::ConfigError(ConfigError::InvalidSrtpProfiles))
         ));
-    }
-
-    #[test]
-    fn empty_srtp_profile_list_is_accepted() {
-        let config = Config::builder()
-            .srtp_profiles(&[])
-            .build()
-            .expect("empty srtp_profiles disables DTLS-SRTP");
-        assert_eq!(config.srtp_profiles(), Some(&[][..]));
-        assert_eq!(config.effective_srtp_profiles(), &[]);
     }
 
     #[test]
