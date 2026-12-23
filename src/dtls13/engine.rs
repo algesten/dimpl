@@ -447,10 +447,15 @@ impl Engine {
 
         // Drop old duplicates we've already processed
         if handshake.header.message_seq < self.peer_handshake_seq_no {
-            let result = self.ack_processed_post_handshake_records(&incoming);
-            self.recycle_incoming(incoming);
-            result?;
-            return Ok(false);
+            if let Err(error) = self.ack_processed_post_handshake_records(&incoming) {
+                self.recycle_incoming(incoming);
+                return Err(error);
+            }
+            // A selective retransmission can pack them ahead of records we still need.
+            return match self.discard_processed_handshakes(incoming) {
+                Some(fresh) => self.insert_incoming(fresh),
+                None => Ok(false),
+            };
         }
 
         // Reject new handshakes after initial handshake is complete,
@@ -545,6 +550,20 @@ impl Engine {
         }
 
         Ok(is_client_hello)
+    }
+
+    /// Remove already processed handshakes, or return `None` if nothing else is left.
+    fn discard_processed_handshakes(&mut self, mut incoming: Incoming) -> Option<Incoming> {
+        for mut record in mem::take(incoming.records_mut()) {
+            record.retain_handshakes(|h| h.header.message_seq >= self.peer_handshake_seq_no);
+            let is_handshake = record.record().content_type == ContentType::Handshake;
+            if is_handshake && record.handshakes().is_empty() {
+                self.push_buffer(record.into_buffer());
+            } else {
+                incoming.records_mut().push(record);
+            }
+        }
+        (!incoming.records().is_empty()).then_some(incoming)
     }
 
     /// Whether the queue has room for another entry.
@@ -1395,8 +1414,8 @@ impl Engine {
             let seq = record.record().sequence;
             let is_post_handshake_record =
                 seq.epoch >= 3 && record.record().content_type == ContentType::Handshake;
-            // The datagram may also contain fresh messages. Do not ACK
-            // those when discarding it, so the peer can retransmit them.
+            // The record may also contain fresh messages, which are ACKed
+            // once they have been processed.
             let already_processed = record
                 .handshakes()
                 .iter()

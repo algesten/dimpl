@@ -24,6 +24,10 @@ impl Incoming {
         &self.records
     }
 
+    pub fn records_mut(&mut self) -> &mut ArrayVec<Record, 16> {
+        &mut self.records.records
+    }
+
     pub fn first(&self) -> &Record {
         // Invariant: Every Incoming must have at least one Record
         // or the parser of Incoming returns None.
