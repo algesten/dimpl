@@ -530,6 +530,13 @@ impl State {
             unreachable!()
         };
 
+        let has_srtp = server_hello
+            .extensions
+            .iter()
+            .flatten()
+            .any(|ext| ext.extension_type == ExtensionType::UseSrtp);
+        client.engine.config().validate_use_srtp(has_srtp)?;
+
         // Check for HelloRetryRequest (magic random)
         if server_hello.is_hello_retry_request() {
             if client.hello_retry {
@@ -714,11 +721,12 @@ impl State {
             unreachable!()
         };
 
-        if let Some(profile) = ee.srtp_profiles().and_then(|profiles| profiles.first()) {
-            client
-                .engine
-                .config()
-                .validate_srtp_profile((*profile).into())?;
+        let profiles = ee.srtp_profiles();
+        let config = client.engine.config();
+        config.validate_use_srtp(profiles.is_some())?;
+        let selected = profiles.and_then(|profiles| profiles.first());
+        if let Some(profile) = selected {
+            config.validate_srtp_profile((*profile).into())?;
             client.negotiated_srtp_profile = Some((*profile).into());
         }
 
@@ -1279,17 +1287,17 @@ fn handshake_create_client_hello(
     });
 
     // 5. use_srtp extension
-    let srtp_start = ext_buf.len();
-    let use_srtp = UseSrtpExtension::new(
-        engine.config().effective_srtp_profiles().iter().copied(),
-        [],
-    );
-    use_srtp.serialize(&mut ext_buf);
-    let srtp_end = ext_buf.len();
-    extensions.push(Extension {
-        extension_type: ExtensionType::UseSrtp,
-        extension_data_range: srtp_start..srtp_end,
-    });
+    let srtp_profiles = engine.config().effective_srtp_profiles();
+    if !srtp_profiles.is_empty() {
+        let srtp_start = ext_buf.len();
+        let use_srtp = UseSrtpExtension::new(srtp_profiles.iter().copied(), []);
+        use_srtp.serialize(&mut ext_buf);
+        let srtp_end = ext_buf.len();
+        extensions.push(Extension {
+            extension_type: ExtensionType::UseSrtp,
+            extension_data_range: srtp_start..srtp_end,
+        });
+    }
 
     // 6. cookie extension (echo from HRR if present)
     if let Some(cookie_range) = cookie_range {
@@ -1581,8 +1589,15 @@ mod tests {
 
     #[test]
     fn server_cannot_select_an_unoffered_srtp_profile() {
+        let profile = SrtpProfile::AEAD_AES_128_GCM;
+        let expected = SecurityError::ServerSelectedDisallowedSrtpProfile(profile);
+        assert_srtp_rejected(&[SrtpProfile::AES128_CM_SHA1_80], expected);
+        assert_srtp_rejected(&[], SecurityError::UnexpectedUseSrtpExtension);
+    }
+
+    fn assert_srtp_rejected(offered: &[SrtpProfile], expected: SecurityError) {
         let config = Config::builder()
-            .srtp_profiles(&[SrtpProfile::AES128_CM_SHA1_80])
+            .srtp_profiles(offered)
             .build()
             .expect("client config");
         let cert = generate_self_signed_certificate().expect("client certificate");
@@ -1602,9 +1617,7 @@ mod tests {
             .expect_err("server must select an offered SRTP profile");
         assert!(matches!(
             err,
-            InternalError::Fatal(Error::SecurityError(
-                SecurityError::ServerSelectedDisallowedSrtpProfile(SrtpProfile::AEAD_AES_128_GCM)
-            ))
+            InternalError::Fatal(Error::SecurityError(actual)) if actual == expected
         ));
     }
 

@@ -900,8 +900,8 @@ fn dtls13_queue_overflow_tx() {
 /// Test that the receive queue drops packets gracefully when full.
 ///
 /// After handshake, delivers more packets than `max_queue_rx` allows without
-/// reading application data. Verifies `handle_packet` returns `ReceiveQueueFull`
-/// (no panic).
+/// reading application data. Verifies `handle_packet` drops the packets that
+/// do not fit and that the connection keeps working.
 #[test]
 fn dtls13_queue_overflow_rx() {
     use dimpl::Config;
@@ -960,28 +960,30 @@ fn dtls13_queue_overflow_rx() {
         all_packets.extend(client_out.packets);
     }
 
-    // Deliver all packets to server WITHOUT draining its outputs.
-    // The server's RX queue (max 5) should eventually reject packets.
-    let mut overflow_error = false;
+    assert_eq!(all_packets.len(), 20, "one packet per message");
 
-    for (i, packet) in all_packets.iter().enumerate() {
-        match server.handle_packet(packet) {
-            Ok(()) => {}
-            Err(e) => {
-                eprintln!("RX queue overflow at packet {}: {}", i, e);
-                assert!(
-                    matches!(e, dimpl::Error::ReceiveQueueFull),
-                    "Expected ReceiveQueueFull, got: {}",
-                    e
-                );
-                overflow_error = true;
-                break;
-            }
-        }
+    // Start from an empty RX queue.
+    drain_outputs(&mut server);
+
+    // Deliver packets to server WITHOUT draining its outputs. The server's RX
+    // queue (max 5) keeps messages 1 to 5 and drops the rest. Message 0 arrives
+    // last and sorts first, but must not displace authenticated data.
+    for packet in all_packets[1..10].iter().chain(&all_packets[..1]) {
+        server
+            .handle_packet(packet)
+            .expect("drop packet that does not fit");
     }
 
-    assert!(
-        overflow_error,
-        "Should have received ReceiveQueueFull error"
-    );
+    let server_out = drain_outputs(&mut server);
+    let kept: Vec<Vec<u8>> = (1..=5)
+        .map(|i| format!("Overflow msg {}", i).into_bytes())
+        .collect();
+    assert_eq!(server_out.app_data, kept, "queued messages are delivered");
+
+    // The queue has room again once it has been read.
+    server
+        .handle_packet(&all_packets[10])
+        .expect("receive after overflow");
+    let server_out = drain_outputs(&mut server);
+    assert_eq!(server_out.app_data, [b"Overflow msg 10".to_vec()]);
 }

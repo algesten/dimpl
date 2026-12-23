@@ -1,6 +1,8 @@
 # Unreleased
 
-  * Fix DTLS 1.3 handshake stall when the last datagram of a server flight is lost #234
+  * Fix handshake stalls on repacked DTLS 1.3 retransmissions #234
+  * Drop excess packets and remove `Error::ReceiveQueueFull` (breaking) #233
+  * Allow disabling DTLS-SRTP with empty `srtp_profiles` #232
   * Ignore stale plaintext handshakes after DTLS 1.3 connects #231
   * Stop reading a datagram after 4 of its records fail decryption #230
   * Ignore DTLS 1.2 handshake decryption failures #230

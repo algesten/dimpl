@@ -116,13 +116,28 @@ fn check_retry(
     dtls13: bool,
     group: Option<u16>,
 ) {
+    let builder = || Config::builder().mtu(1800);
+    check_offer(new, dtls13, group, builder().build().expect("config"));
+    let disabled = builder().srtp_profiles(&[]).build().expect("config");
+    check_offer(new, dtls13, group, disabled);
+}
+
+fn check_offer(
+    new: fn(Arc<Config>, DtlsCertificate, Instant) -> Dtls,
+    dtls13: bool,
+    group: Option<u16>,
+    config: Config,
+) {
     let now = Instant::now();
-    let config = Arc::new(Config::builder().mtu(1800).build().expect("config"));
+    let expect_srtp = config.srtp_profiles() != Some(&[]);
+    let config = Arc::new(config);
     let cert = certificate::generate_self_signed_certificate().expect("certificate");
     let mut client = new(config, cert, now);
     client.set_active(true);
     client.handle_timeout(now).expect("timeout");
     let mut first = next_hello(&mut client);
+    let has_srtp = first.extensions.iter().any(|(kind, _)| *kind == 14);
+    assert_eq!(has_srtp, expect_srtp);
     client
         .handle_packet(&challenge(dtls13, group))
         .expect("challenge");

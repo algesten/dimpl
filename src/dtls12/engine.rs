@@ -17,6 +17,11 @@ use crate::{Config, Error, InternalError, Output, SeededRng};
 
 const MAX_DEFRAGMENT_PACKETS: usize = 50;
 
+/// How far past the awaited handshake message a queued fragment may be. The
+/// longest flight has five messages, which puts a peer at most four ahead. The
+/// rest is margin.
+const MAX_HANDSHAKE_SEQ_AHEAD: u16 = 8;
+
 // Using debug_ignore_primary since CryptoContext doesn't implement Debug
 pub struct Engine {
     config: Arc<Config>,
@@ -266,17 +271,6 @@ impl Engine {
 
     /// Insert a parsed datagram into the receive queue.
     fn insert_incoming(&mut self, incoming: Incoming) -> Result<bool, Error> {
-        // Capacity guard before iterating records.
-        if self.queue_rx.len() >= self.config.max_queue_rx() {
-            warn!(
-                "Receive queue full (max {}): {:?}",
-                self.config.max_queue_rx(),
-                self.queue_rx
-            );
-            self.recycle_incoming(incoming);
-            return Err(Error::ReceiveQueueFull);
-        }
-
         // Dispatch to specialized handlers
         if incoming.first().first_handshake().is_some() {
             self.insert_incoming_handshake(incoming)
@@ -337,6 +331,15 @@ impl Engine {
             return Err(Error::RenegotiationAttempt);
         }
 
+        // No flight reaches this far past the message we wait for. Queued, the
+        // fragment would hold its slot for the rest of the handshake.
+        let seq = handshake.header.message_seq;
+        let seq_ahead = seq.saturating_sub(self.peer_handshake_seq_no);
+        if seq_ahead > MAX_HANDSHAKE_SEQ_AHEAD {
+            self.recycle_incoming(incoming);
+            return Ok(false);
+        }
+
         let is_client_hello = first_record.record().sequence.epoch == 0
             && handshake.header.msg_type == MessageType::ClientHello
             && handshake.header.message_seq == self.peer_handshake_seq_no;
@@ -353,6 +356,11 @@ impl Engine {
 
         match search_result {
             Err(index) => {
+                let sorts_before_last = index < self.queue_rx.len();
+                if !self.make_room(sorts_before_last) {
+                    self.recycle_incoming(incoming);
+                    return Ok(false);
+                }
                 // Insert in order of handshake key
                 self.queue_rx.insert(index, incoming);
             }
@@ -363,6 +371,33 @@ impl Engine {
         }
 
         Ok(is_client_hello)
+    }
+
+    /// Whether the queue has room for another entry.
+    ///
+    /// Until the peer's keys are installed nothing queued is authenticated, so
+    /// a full queue may give up its last entry for a fragment the handshake
+    /// reaches sooner. Otherwise the caller drops the datagram, like one lost
+    /// in transit.
+    fn make_room(&mut self, may_evict_last: bool) -> bool {
+        if self.queue_rx.len() < self.config.max_queue_rx() {
+            return true;
+        }
+
+        if self.peer_encryption_enabled || !may_evict_last {
+            debug!(
+                "Receive queue full (max {}): {:?}",
+                self.config.max_queue_rx(),
+                self.queue_rx
+            );
+            return false;
+        }
+
+        if let Some(last) = self.queue_rx.pop_back() {
+            self.recycle_incoming(last);
+        }
+
+        true
     }
 
     fn insert_incoming_non_handshake(&mut self, incoming: Incoming) -> Result<(), Error> {
@@ -398,7 +433,9 @@ impl Engine {
             .binary_search_by_key(&seq_current, |item| item.first().record().sequence);
 
         match search_result {
-            Err(index) => self.queue_rx.insert(index, incoming),
+            // Record order alone cannot justify evicting a queued entry.
+            Err(index) if self.make_room(false) => self.queue_rx.insert(index, incoming),
+            Err(_) => self.recycle_incoming(incoming),
             Ok(_) => {
                 // Exact duplicate. For epoch 0 these come from resends. Before
                 // peer encryption is enabled, epoch-1 records are queued
@@ -1510,6 +1547,101 @@ mod tests {
             assert_eq!(poll_packets(&mut engine, now).0, 0);
         }
         engine.push_buffer(buffer);
+    }
+
+    #[test]
+    fn fragment_too_far_ahead_is_not_queued() {
+        let mut engine = Engine::new(Arc::new(Config::default()), AuthMode::Psk);
+        engine.peer_handshake_seq_no = 2;
+        let furthest = 2 + MAX_HANDSHAKE_SEQ_AHEAD;
+
+        engine
+            .parse_packet(&duplicate_handshake(furthest + 1))
+            .expect("discard fragment no flight reaches");
+        assert!(engine.queue_rx.is_empty());
+
+        engine
+            .parse_packet(&duplicate_handshake(furthest))
+            .expect("queue last fragment a flight reaches");
+        assert_eq!(engine.queue_rx.len(), 1);
+    }
+
+    #[test]
+    fn full_queue_keeps_fragments_needed_first() {
+        let config = Config::builder()
+            .max_queue_rx(2)
+            .build()
+            .expect("valid config");
+        let mut engine = Engine::new(Arc::new(config), AuthMode::Psk);
+        engine.peer_handshake_seq_no = 2;
+        for seq in [4, 5] {
+            engine
+                .parse_packet(&duplicate_handshake(seq))
+                .expect("fill the queue");
+        }
+
+        // Later than everything queued, so there is nothing to give up for it.
+        engine
+            .parse_packet(&duplicate_handshake(6))
+            .expect("drop fragment that does not fit");
+        // Needed before the last entry, which makes way.
+        engine
+            .parse_packet(&duplicate_handshake(3))
+            .expect("queue fragment needed sooner");
+
+        let queued: Vec<u16> = engine
+            .queue_rx
+            .iter()
+            .filter_map(|incoming| incoming.first().first_handshake())
+            .map(|handshake| handshake.header.message_seq)
+            .collect();
+        assert_eq!(queued, [3, 4]);
+    }
+
+    #[test]
+    fn full_queue_keeps_fragment_when_other_record_arrives() {
+        let config = Config::builder()
+            .max_queue_rx(2)
+            .build()
+            .expect("valid config");
+        let mut engine = Engine::new(Arc::new(config), AuthMode::Psk);
+        let mut fragment = duplicate_handshake(1);
+        fragment[10] = 5; // record sequence
+        engine.parse_packet(&fragment).expect("queue fragment");
+
+        // Both sort before the fragment by record sequence. The second one
+        // finds the queue full.
+        for record_seq in [0, 1] {
+            let change_cipher_spec = [20, 0xFE, 0xFD, 0, 0, 0, 0, 0, 0, 0, record_seq, 0, 1, 1];
+            engine
+                .parse_packet(&change_cipher_spec)
+                .expect("queue or drop record");
+        }
+
+        let queued: Vec<u16> = engine
+            .queue_rx
+            .iter()
+            .filter_map(|incoming| incoming.first().first_handshake())
+            .map(|handshake| handshake.header.message_seq)
+            .collect();
+        assert_eq!(queued, [1]);
+        assert_eq!(engine.queue_rx.len(), 2);
+    }
+
+    #[test]
+    fn full_queue_keeps_its_entries_once_peer_keys_are_installed() {
+        let config = Config::builder()
+            .max_queue_rx(1)
+            .build()
+            .expect("valid config");
+        let mut engine = Engine::new(Arc::new(config), AuthMode::Psk);
+        engine
+            .parse_packet(&duplicate_handshake(1))
+            .expect("fill the queue");
+        engine.peer_encryption_enabled = true;
+
+        assert!(!engine.make_room(true));
+        assert_eq!(engine.queue_rx.len(), 1);
     }
 
     #[test]
