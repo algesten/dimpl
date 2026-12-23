@@ -552,6 +552,20 @@ impl Engine {
         Ok(is_client_hello)
     }
 
+    /// Remove already processed handshakes, or return `None` if nothing else is left.
+    fn discard_processed_handshakes(&mut self, mut incoming: Incoming) -> Option<Incoming> {
+        for mut record in mem::take(incoming.records_mut()) {
+            record.retain_handshakes(|h| h.header.message_seq >= self.peer_handshake_seq_no);
+            let is_handshake = record.record().content_type == ContentType::Handshake;
+            if is_handshake && record.handshakes().is_empty() {
+                self.push_buffer(record.into_buffer());
+            } else {
+                incoming.records_mut().push(record);
+            }
+        }
+        (!incoming.records().is_empty()).then_some(incoming)
+    }
+
     /// Whether the queue has room for another entry.
     ///
     /// Until the peer's keys are installed nothing queued is authenticated, so
@@ -606,20 +620,6 @@ impl Engine {
         for record in incoming.into_records() {
             self.push_buffer(record.into_buffer());
         }
-    }
-
-    /// Remove already processed handshakes, or return `None` if nothing else is left.
-    fn discard_processed_handshakes(&mut self, mut incoming: Incoming) -> Option<Incoming> {
-        for mut record in mem::take(incoming.records_mut()) {
-            record.retain_handshakes(|h| h.header.message_seq >= self.peer_handshake_seq_no);
-            let is_handshake = record.record().content_type == ContentType::Handshake;
-            if is_handshake && record.handshakes().is_empty() {
-                self.push_buffer(record.into_buffer());
-            } else {
-                incoming.records_mut().push(record);
-            }
-        }
-        (!incoming.records().is_empty()).then_some(incoming)
     }
 
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
