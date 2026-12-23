@@ -1,5 +1,7 @@
 # Unreleased
 
+  * Remove unused signature feature
+
 # 0.10.0
 
   * Fix handshake stalls on repacked DTLS 1.3 retransmissions #234

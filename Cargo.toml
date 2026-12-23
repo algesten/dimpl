@@ -29,7 +29,7 @@ rust-crypto = [
 ]
 
 # Internal for all cryptos
-_crypto-common = ["dep:der", "dep:pkcs8", "dep:sec1", "dep:signature", "dep:spki", "dep:x509-cert"]
+_crypto-common = ["dep:der", "dep:pkcs8", "dep:sec1", "dep:spki", "dep:x509-cert"]
 
 # Self-signed certificate generation.
 # rcgen only encodes the certificate: the crypto provider generates the key, draws the serial
@@ -49,7 +49,6 @@ zeroize = "1.9"
 der = { version = "0.8", optional = true }
 pkcs8 = { version = "0.11", features = ["pem"], optional = true }
 sec1 = { version = "0.8", optional = true }
-signature = { version = "3", optional = true }
 spki = { version = "0.8", optional = true }
 x509-cert = { version = "0.3", default-features = false, optional = true }
 

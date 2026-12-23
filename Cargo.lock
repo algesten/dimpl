@@ -580,7 +580,6 @@ dependencies = [
  "rcgen",
  "sec1",
  "sha2",
- "signature",
  "spki",
  "subtle",
  "time",
