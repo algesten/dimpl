@@ -978,33 +978,47 @@ fn handshake_losing_server_datagram(lost: usize) -> usize {
     let mut server = Dtls::new_13(config, server_cert, now);
     server.set_active(false);
 
-    let mut client_connected = false;
-    let mut server_connected = false;
+    let mut client_out = DrainedOutputs::default();
+    let mut server_out = DrainedOutputs::default();
     let mut flight_len = None;
 
-    while !(client_connected && server_connected) {
+    while !(client_out.connected && server_out.connected) {
         assert!(
             now < deadline,
             "Handshake should recover from losing datagram {lost} of {flight_len:?}"
         );
 
         client.handle_timeout(now).expect("client timeout");
-        let client_out = drain_outputs(&mut client);
-        client_connected |= client_out.connected;
-        deliver_packets(&client_out.packets, &mut server);
+        collect_handshake_outputs(&mut client, &mut client_out);
+        for packet in client_out.packets.drain(..) {
+            server
+                .handle_packet(&packet)
+                .expect("server receives packet");
+            collect_handshake_outputs(&mut server, &mut server_out);
+        }
 
         server.handle_timeout(now).expect("server timeout");
-        let mut server_out = drain_outputs(&mut server);
-        server_connected |= server_out.connected;
+        collect_handshake_outputs(&mut server, &mut server_out);
         // The HelloRetryRequest before the flight is a single datagram.
         if flight_len.is_none() && server_out.packets.len() > 1 {
             flight_len = Some(server_out.packets.len());
             server_out.packets.remove(lost);
         }
-        deliver_packets(&server_out.packets, &mut client);
+        for packet in server_out.packets.drain(..) {
+            client
+                .handle_packet(&packet)
+                .expect("client receives packet");
+            collect_handshake_outputs(&mut client, &mut client_out);
+        }
 
         now += Duration::from_millis(10);
     }
 
     flight_len.expect("server flight")
+}
+
+fn collect_handshake_outputs(endpoint: &mut Dtls, out: &mut DrainedOutputs) {
+    let next = drain_outputs(endpoint);
+    out.connected |= next.connected;
+    out.packets.extend(next.packets);
 }
