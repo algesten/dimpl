@@ -1,5 +1,7 @@
 # Unreleased
 
+# 0.10.0
+
   * Fix handshake stalls on repacked DTLS 1.3 retransmissions #234
   * Drop excess packets and remove `Error::ReceiveQueueFull` (breaking) #233
   * Allow disabling DTLS-SRTP with empty `srtp_profiles` #232
