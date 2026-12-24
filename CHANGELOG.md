@@ -1,5 +1,7 @@
 # Unreleased
 
+  * Remove `PSK_AES128_CCM_8` from the `aws-lc-rs` provider, and with it RustCrypto's `aes` and `ccm`.
+    Users who rely on this suite need to switch to the `rust-crypto` provider (breaking) #238
   * Remove unused signature feature
 
 # 0.10.0

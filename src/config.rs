@@ -1131,6 +1131,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "rust-crypto")]
     #[test]
     fn psk_with_cert_dtls12_and_empty_kx_groups_rejected() {
         struct DummyResolver;
@@ -1145,6 +1146,7 @@ mod tests {
         // ECDHE group, so kx_groups(&[]) must fail build — the fact that PSK
         // is also configured does not excuse the missing groups.
         let result = Config::builder()
+            .with_crypto_provider(rust_crypto::default_provider())
             .with_psk_server(None, Arc::new(DummyResolver))
             .dtls12_cipher_suites(&[
                 Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256,
@@ -1187,6 +1189,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "rust-crypto")]
     #[test]
     fn psk_client_with_empty_kx_groups_builds() {
         struct DummyResolver;
@@ -1200,6 +1203,7 @@ mod tests {
         // the DTLS 1.2 filter narrowed to PSK suites and DTLS 1.3 disabled)
         // should be able to opt out of kx_groups entirely.
         Config::builder()
+            .with_crypto_provider(rust_crypto::default_provider())
             .with_psk_client(b"identity".to_vec(), Arc::new(DummyResolver))
             .dtls12_cipher_suites(&[Dtls12CipherSuite::PSK_AES128_CCM_8])
             .dtls13_cipher_suites(&[])

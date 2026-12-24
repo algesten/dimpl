@@ -74,14 +74,16 @@ fn psk_configs_for_suite(suite: Dtls12CipherSuite) -> (Arc<Config>, Arc<Config>)
     (client, server)
 }
 
-const PSK_SUITES: [Dtls12CipherSuite; 2] = [
+// aws-lc-rs has no CCM suite, and is the default provider when both features are on.
+const PSK_SUITES: &[Dtls12CipherSuite] = &[
+    #[cfg(not(feature = "aws-lc-rs"))]
     Dtls12CipherSuite::PSK_AES128_CCM_8,
     Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256,
 ];
 
 #[test]
 fn dtls12_psk_self_handshake() {
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         self_handshake(suite);
     }
 }
@@ -130,7 +132,7 @@ fn self_handshake(suite: Dtls12CipherSuite) {
 
 #[test]
 fn dtls12_psk_application_data_roundtrip() {
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         application_data_roundtrip(suite);
     }
 }
@@ -275,7 +277,7 @@ fn assert_psk_timeout(mut client: Dtls, mut server: Dtls) {
 
 #[test]
 fn psk_mismatched_keys_time_out() {
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         mismatched_keys_time_out(suite);
     }
 }
@@ -444,6 +446,7 @@ fn psk_configs_with_groups(
     (client, server)
 }
 
+#[cfg(not(feature = "aws-lc-rs"))]
 #[test]
 fn ecdhe_psk_falls_back_to_plain_psk_without_common_group() {
     let _ = env_logger::try_init();
@@ -508,7 +511,7 @@ fn ossl_cipher(suite: Dtls12CipherSuite) -> &'static str {
 fn dtls12_psk_dimpl_client_vs_ossl_server() {
     let _ = env_logger::try_init();
 
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         let (client_config, _) = psk_configs_for_suite(suite);
 
         let mut server = OsslDtlsImpl::new_psk(ossl_cipher(suite), PSK_IDENTITY, PSK_KEY)
@@ -591,7 +594,7 @@ fn dtls12_psk_dimpl_client_vs_ossl_server() {
 fn dtls12_psk_ossl_client_vs_dimpl_server() {
     let _ = env_logger::try_init();
 
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         let (_, server_config) = psk_configs_for_suite(suite);
 
         let mut client = OsslDtlsImpl::new_psk(ossl_cipher(suite), PSK_IDENTITY, PSK_KEY)

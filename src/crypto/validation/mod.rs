@@ -712,8 +712,8 @@ mod tests_aws_lc_rs {
         let provider = aws_lc_rs::default_provider();
         let count = provider.supported_cipher_suites().count();
         // ECDHE: AES-128, AES-256, ChaCha20
-        // PSK: CCM-8, ECDHE_PSK: ChaCha20
-        assert_eq!(count, 5);
+        // ECDHE_PSK: ChaCha20
+        assert_eq!(count, 4);
     }
 
     #[test]
