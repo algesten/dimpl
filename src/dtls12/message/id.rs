@@ -113,14 +113,6 @@ macro_rules! var_array {
                 Self::try_new(value)
             }
         }
-
-        impl<'a> TryFrom<&'a str> for $name {
-            type Error = InvalidLength;
-
-            fn try_from(value: &'a str) -> Result<Self, Self::Error> {
-                Self::try_new(value.as_bytes())
-            }
-        }
     };
 }
 
