@@ -34,7 +34,7 @@
 //!   - `ECDHE_ECDSA_AES128_GCM_SHA256`
 //!   - `ECDHE_ECDSA_CHACHA20_POLY1305_SHA256`
 //! - **PSK cipher suites (TLS 1.2 over DTLS)**
-//!   - `PSK_AES128_CCM_8`
+//!   - `PSK_AES128_CCM_8` (`rust-crypto` provider only)
 //!   - `ECDHE_PSK_CHACHA20_POLY1305_SHA256`
 //! - **Cipher suites (TLS 1.3 over DTLS)**
 //!   - `TLS_AES_128_GCM_SHA256`
@@ -42,10 +42,18 @@
 //!   - `TLS_CHACHA20_POLY1305_SHA256`
 //! - **AEAD**: AES‑GCM 128/256, ChaCha20‑Poly1305 (no CBC/EtM modes).
 //! - **Key exchange**: ECDHE (P‑256/P‑384), X25519
-//! - **Post-quantum key exchange**: Both built-in providers support X25519MLKEM768 for DTLS 1.3.
-//!   Explicit DTLS 1.3 clients send their preferred share immediately, fragmenting the ClientHello as needed.
-//!   Auto clients send a classical share and offer the hybrid group for HelloRetryRequest.
-//!   Servers prefer the hybrid group when both peers support it. Certificate signatures remain ECDSA.
+//! - **Post-quantum key exchange**: Both built-in providers support
+//!   X25519MLKEM768 for DTLS 1.3. Explicit DTLS 1.3 clients send their
+//!   preferred share immediately, fragmenting the ClientHello as needed. Auto
+//!   clients send a classical share and offer the hybrid group for
+//!   HelloRetryRequest. Servers first look for a mutually supported
+//!   post-quantum group in server preference order. They use its share
+//!   immediately when present or request it even if a classical share is ready.
+//!   With no shared post-quantum group, servers accept the first usable
+//!   classical share in client order, requesting their first shared classical
+//!   group only if needed. An explicit `ConfigBuilder::kx_groups` list sets
+//!   preference order within these rules; omitting the hybrid group disables
+//!   it. Certificate signatures remain ECDSA.
 //! - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384
 //! - **DTLS‑SRTP**: Exports keying material for `SRTP_AEAD_AES_256_GCM`,
 //!   `SRTP_AEAD_AES_128_GCM`, and `SRTP_AES128_CM_SHA1_80` ([RFC 5764], [RFC 7714]).
@@ -108,7 +116,9 @@
 //!
 //! // Stub I/O to keep the example focused on the state machine
 //! enum Event { Udp(Vec<u8>, Instant), Timer(Instant) }
-//! fn wait_next_event(_next_wake: Option<Instant>) -> Event { Event::Udp(Vec::new(), Instant::now()) }
+//! fn wait_next_event(_next_wake: Option<Instant>) -> Event {
+//!     Event::Udp(Vec::new(), Instant::now())
+//! }
 //! fn send_udp(_bytes: &[u8]) {}
 //!
 //! fn example_event_loop(mut dtls: Dtls) -> Result<(), dimpl::Error> {
@@ -206,7 +216,7 @@
 //! ```
 //!
 //! ### MSRV
-//! Rust 1.85.0
+//! Rust 1.89.0
 //!
 //! ### Status
 //! - Session resumption is not implemented (WebRTC does a full handshake on ICE restart).
@@ -1167,7 +1177,7 @@ mod test {
         let config = Arc::new(
             Config::builder()
                 .with_psk_client(b"identity".to_vec(), Arc::new(FixedPsk))
-                .dtls12_cipher_suites(&[Dtls12CipherSuite::PSK_AES128_CCM_8])
+                .dtls12_cipher_suites(&[Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256])
                 .dtls13_cipher_suites(&[])
                 .build()
                 .expect("PSK-only DTLS 1.2 config should build"),

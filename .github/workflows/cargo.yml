@@ -94,6 +94,15 @@ jobs:
         run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -Dwarnings
+      - name: aws-lc-rs has no RustCrypto aes or ccm
+        run: |
+          for features in aws-lc-rs aws-lc-rs,rcgen; do
+            tree=$(cargo tree --no-default-features --features "$features" -e normal,build --prefix none)
+            if grep -E '^(aes|ccm) v' <<< "$tree"; then
+              echo "::error::--features $features includes aes or ccm"
+              exit 1
+            fi
+          done
 
   cargo-deny:
     runs-on: ubuntu-latest

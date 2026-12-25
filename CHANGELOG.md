@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Switch to `rust-crypto` for `PSK_AES128_CCM_8` (breaking) #238
   * Remove unused signature feature
 
 # 0.10.0

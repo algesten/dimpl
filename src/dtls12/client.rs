@@ -1651,7 +1651,7 @@ mod tests {
         let mut client = psk_client();
         client
             .engine
-            .set_cipher_suite(Dtls12CipherSuite::PSK_AES128_CCM_8);
+            .set_cipher_suite(Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256);
 
         let err = State::derive_keys(&mut client).expect_err("derive_keys requires server random");
 

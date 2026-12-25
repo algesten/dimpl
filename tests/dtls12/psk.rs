@@ -29,59 +29,15 @@ impl PskResolver for FixedPsk {
     }
 }
 
-fn psk_provider(suite: Dtls12CipherSuite) -> dimpl::crypto::CryptoProvider {
-    let mut provider = Config::default().crypto_provider().clone();
-    let psk_suite = provider
-        .cipher_suites
-        .iter()
-        .copied()
-        .find(|cs| cs.suite() == suite)
-        .unwrap_or_else(|| panic!("{:?} not in provider", suite));
-
-    let suites = Box::leak(Box::new([psk_suite]));
-    provider.cipher_suites = suites;
-    provider
-}
-
-/// Returns (client_config, server_config) for PSK tests.
-fn psk_configs_for_suite(suite: Dtls12CipherSuite) -> (Arc<Config>, Arc<Config>) {
-    let identity = PSK_IDENTITY.to_vec();
-    let key = PSK_KEY.to_vec();
-
-    let resolver = Arc::new(FixedPsk {
-        identity: identity.clone(),
-        key,
-    });
-
-    let provider = psk_provider(suite);
-
-    let client = Arc::new(
-        Config::builder()
-            .with_crypto_provider(provider.clone())
-            .with_psk_client(identity, resolver.clone())
-            .build()
-            .expect("build PSK client config"),
-    );
-
-    let server = Arc::new(
-        Config::builder()
-            .with_crypto_provider(provider)
-            .with_psk_server(Some(b"hint".to_vec()), resolver)
-            .build()
-            .expect("build PSK server config"),
-    );
-
-    (client, server)
-}
-
-const PSK_SUITES: [Dtls12CipherSuite; 2] = [
+const PSK_SUITES: &[Dtls12CipherSuite] = &[
+    #[cfg(feature = "rust-crypto")]
     Dtls12CipherSuite::PSK_AES128_CCM_8,
     Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256,
 ];
 
 #[test]
 fn dtls12_psk_self_handshake() {
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         self_handshake(suite);
     }
 }
@@ -128,9 +84,63 @@ fn self_handshake(suite: Dtls12CipherSuite) {
     assert!(server_connected, "PSK server should connect ({suite:?})");
 }
 
+/// Returns (client_config, server_config) for PSK tests.
+fn psk_configs_for_suite(suite: Dtls12CipherSuite) -> (Arc<Config>, Arc<Config>) {
+    let identity = PSK_IDENTITY.to_vec();
+    let key = PSK_KEY.to_vec();
+
+    let resolver = Arc::new(FixedPsk {
+        identity: identity.clone(),
+        key,
+    });
+
+    let provider = psk_provider(&[suite]);
+
+    let client = Arc::new(
+        Config::builder()
+            .with_crypto_provider(provider.clone())
+            .with_psk_client(identity, resolver.clone())
+            .build()
+            .expect("build PSK client config"),
+    );
+
+    let server = Arc::new(
+        Config::builder()
+            .with_crypto_provider(provider)
+            .with_psk_server(Some(b"hint".to_vec()), resolver)
+            .build()
+            .expect("build PSK server config"),
+    );
+
+    (client, server)
+}
+
+fn psk_provider(suites: &[Dtls12CipherSuite]) -> dimpl::crypto::CryptoProvider {
+    let mut provider = match suites {
+        #[cfg(feature = "rust-crypto")]
+        suites if suites.contains(&Dtls12CipherSuite::PSK_AES128_CCM_8) => {
+            dimpl::crypto::rust_crypto::default_provider()
+        }
+        _ => Config::default().crypto_provider().clone(),
+    };
+    let selected: Vec<_> = provider
+        .cipher_suites
+        .iter()
+        .copied()
+        .filter(|cs| suites.contains(&cs.suite()))
+        .collect();
+    assert_eq!(
+        selected.len(),
+        suites.len(),
+        "missing PSK suite in provider"
+    );
+    provider.cipher_suites = Box::leak(selected.into_boxed_slice());
+    provider
+}
+
 #[test]
 fn dtls12_psk_application_data_roundtrip() {
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         application_data_roundtrip(suite);
     }
 }
@@ -275,7 +285,7 @@ fn assert_psk_timeout(mut client: Dtls, mut server: Dtls) {
 
 #[test]
 fn psk_mismatched_keys_time_out() {
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         mismatched_keys_time_out(suite);
     }
 }
@@ -301,14 +311,14 @@ fn mismatched_keys_time_out(suite: Dtls12CipherSuite) {
     }
 
     let server_config = dimpl::Config::builder()
-        .with_crypto_provider(psk_provider(suite))
+        .with_crypto_provider(psk_provider(&[suite]))
         .with_psk_server(None, Arc::new(ZeroKey))
         .build()
         .expect("server config should build");
     let server = Dtls::new_12_psk(Arc::new(server_config), Instant::now());
 
     let client_config = dimpl::Config::builder()
-        .with_crypto_provider(psk_provider(suite))
+        .with_crypto_provider(psk_provider(&[suite]))
         .with_psk_client(b"test_identity".to_vec(), Arc::new(OneKey))
         .build()
         .expect("client config should build");
@@ -416,14 +426,7 @@ fn psk_configs_with_groups(
         key: b"0123456789abcdef".to_vec(),
     });
 
-    let mut provider = Config::default().crypto_provider().clone();
-    let selected: Vec<_> = provider
-        .cipher_suites
-        .iter()
-        .copied()
-        .filter(|cs| suites.contains(&cs.suite()))
-        .collect();
-    provider.cipher_suites = Box::leak(selected.into_boxed_slice());
+    let provider = psk_provider(suites);
 
     let client = Arc::new(
         Config::builder()
@@ -444,6 +447,7 @@ fn psk_configs_with_groups(
     (client, server)
 }
 
+#[cfg(feature = "rust-crypto")]
 #[test]
 fn ecdhe_psk_falls_back_to_plain_psk_without_common_group() {
     let _ = env_logger::try_init();
@@ -508,7 +512,7 @@ fn ossl_cipher(suite: Dtls12CipherSuite) -> &'static str {
 fn dtls12_psk_dimpl_client_vs_ossl_server() {
     let _ = env_logger::try_init();
 
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         let (client_config, _) = psk_configs_for_suite(suite);
 
         let mut server = OsslDtlsImpl::new_psk(ossl_cipher(suite), PSK_IDENTITY, PSK_KEY)
@@ -591,7 +595,7 @@ fn dtls12_psk_dimpl_client_vs_ossl_server() {
 fn dtls12_psk_ossl_client_vs_dimpl_server() {
     let _ = env_logger::try_init();
 
-    for suite in PSK_SUITES {
+    for &suite in PSK_SUITES {
         let (_, server_config) = psk_configs_for_suite(suite);
 
         let mut client = OsslDtlsImpl::new_psk(ossl_cipher(suite), PSK_IDENTITY, PSK_KEY)

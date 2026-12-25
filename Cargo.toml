@@ -17,7 +17,7 @@ rust-version = "1.89.0"
 default = ["aws-lc-rs", "rcgen"]
 
 # Default crypto provider
-aws-lc-rs = ["dep:aws-lc-rs", "dep:ccm", "dep:aes", "_crypto-common"]
+aws-lc-rs = ["dep:aws-lc-rs", "_crypto-common"]
 
 # Pure Rust crypto provider
 rust-crypto = [

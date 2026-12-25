@@ -792,7 +792,9 @@ mod tests {
         let offered = offered_cipher_suites(&hybrid);
 
         assert!(
-            !offered.contains(&Dtls12CipherSuite::PSK_AES128_CCM_8.as_u16()),
+            !offered
+                .iter()
+                .any(|&suite| Dtls12CipherSuite::from_u16(suite).is_psk()),
             "auto client must not advertise PSK DTLS 1.2 suites it cannot use after fallback"
         );
     }
