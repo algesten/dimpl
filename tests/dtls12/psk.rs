@@ -29,54 +29,8 @@ impl PskResolver for FixedPsk {
     }
 }
 
-fn psk_provider(suite: Dtls12CipherSuite) -> dimpl::crypto::CryptoProvider {
-    let mut provider = Config::default().crypto_provider().clone();
-    let psk_suite = provider
-        .cipher_suites
-        .iter()
-        .copied()
-        .find(|cs| cs.suite() == suite)
-        .unwrap_or_else(|| panic!("{:?} not in provider", suite));
-
-    let suites = Box::leak(Box::new([psk_suite]));
-    provider.cipher_suites = suites;
-    provider
-}
-
-/// Returns (client_config, server_config) for PSK tests.
-fn psk_configs_for_suite(suite: Dtls12CipherSuite) -> (Arc<Config>, Arc<Config>) {
-    let identity = PSK_IDENTITY.to_vec();
-    let key = PSK_KEY.to_vec();
-
-    let resolver = Arc::new(FixedPsk {
-        identity: identity.clone(),
-        key,
-    });
-
-    let provider = psk_provider(suite);
-
-    let client = Arc::new(
-        Config::builder()
-            .with_crypto_provider(provider.clone())
-            .with_psk_client(identity, resolver.clone())
-            .build()
-            .expect("build PSK client config"),
-    );
-
-    let server = Arc::new(
-        Config::builder()
-            .with_crypto_provider(provider)
-            .with_psk_server(Some(b"hint".to_vec()), resolver)
-            .build()
-            .expect("build PSK server config"),
-    );
-
-    (client, server)
-}
-
-// aws-lc-rs has no CCM suite, and is the default provider when both features are on.
 const PSK_SUITES: &[Dtls12CipherSuite] = &[
-    #[cfg(not(feature = "aws-lc-rs"))]
+    #[cfg(feature = "rust-crypto")]
     Dtls12CipherSuite::PSK_AES128_CCM_8,
     Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256,
 ];
@@ -128,6 +82,60 @@ fn self_handshake(suite: Dtls12CipherSuite) {
 
     assert!(client_connected, "PSK client should connect ({suite:?})");
     assert!(server_connected, "PSK server should connect ({suite:?})");
+}
+
+/// Returns (client_config, server_config) for PSK tests.
+fn psk_configs_for_suite(suite: Dtls12CipherSuite) -> (Arc<Config>, Arc<Config>) {
+    let identity = PSK_IDENTITY.to_vec();
+    let key = PSK_KEY.to_vec();
+
+    let resolver = Arc::new(FixedPsk {
+        identity: identity.clone(),
+        key,
+    });
+
+    let provider = psk_provider(&[suite]);
+
+    let client = Arc::new(
+        Config::builder()
+            .with_crypto_provider(provider.clone())
+            .with_psk_client(identity, resolver.clone())
+            .build()
+            .expect("build PSK client config"),
+    );
+
+    let server = Arc::new(
+        Config::builder()
+            .with_crypto_provider(provider)
+            .with_psk_server(Some(b"hint".to_vec()), resolver)
+            .build()
+            .expect("build PSK server config"),
+    );
+
+    (client, server)
+}
+
+fn psk_provider(suites: &[Dtls12CipherSuite]) -> dimpl::crypto::CryptoProvider {
+    let mut provider = match suites {
+        #[cfg(feature = "rust-crypto")]
+        suites if suites.contains(&Dtls12CipherSuite::PSK_AES128_CCM_8) => {
+            dimpl::crypto::rust_crypto::default_provider()
+        }
+        _ => Config::default().crypto_provider().clone(),
+    };
+    let selected: Vec<_> = provider
+        .cipher_suites
+        .iter()
+        .copied()
+        .filter(|cs| suites.contains(&cs.suite()))
+        .collect();
+    assert_eq!(
+        selected.len(),
+        suites.len(),
+        "missing PSK suite in provider"
+    );
+    provider.cipher_suites = Box::leak(selected.into_boxed_slice());
+    provider
 }
 
 #[test]
@@ -303,14 +311,14 @@ fn mismatched_keys_time_out(suite: Dtls12CipherSuite) {
     }
 
     let server_config = dimpl::Config::builder()
-        .with_crypto_provider(psk_provider(suite))
+        .with_crypto_provider(psk_provider(&[suite]))
         .with_psk_server(None, Arc::new(ZeroKey))
         .build()
         .expect("server config should build");
     let server = Dtls::new_12_psk(Arc::new(server_config), Instant::now());
 
     let client_config = dimpl::Config::builder()
-        .with_crypto_provider(psk_provider(suite))
+        .with_crypto_provider(psk_provider(&[suite]))
         .with_psk_client(b"test_identity".to_vec(), Arc::new(OneKey))
         .build()
         .expect("client config should build");
@@ -418,14 +426,7 @@ fn psk_configs_with_groups(
         key: b"0123456789abcdef".to_vec(),
     });
 
-    let mut provider = Config::default().crypto_provider().clone();
-    let selected: Vec<_> = provider
-        .cipher_suites
-        .iter()
-        .copied()
-        .filter(|cs| suites.contains(&cs.suite()))
-        .collect();
-    provider.cipher_suites = Box::leak(selected.into_boxed_slice());
+    let provider = psk_provider(suites);
 
     let client = Arc::new(
         Config::builder()
@@ -446,7 +447,7 @@ fn psk_configs_with_groups(
     (client, server)
 }
 
-#[cfg(not(feature = "aws-lc-rs"))]
+#[cfg(feature = "rust-crypto")]
 #[test]
 fn ecdhe_psk_falls_back_to_plain_psk_without_common_group() {
     let _ = env_logger::try_init();
