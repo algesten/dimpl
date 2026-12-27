@@ -10,13 +10,13 @@ use dimpl::{Config, Dtls, NamedGroup};
 use crate::interop::{Link, Peer, PeerEvent, interop_tests};
 use crate::ossl_helper::{DtlsCertOptions, DtlsEvent, OsslDtlsCert, OsslDtlsImpl};
 
-interop_tests!(OsslDtlsImpl);
-
 /// The random that marks a ServerHello as a HelloRetryRequest (RFC 8446 section 4.1.3).
 const HELLO_RETRY_RANDOM: [u8; 32] = [
     0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91,
     0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
 ];
+
+interop_tests!(OsslDtlsImpl);
 
 #[test]
 fn client_hrr_flow() {

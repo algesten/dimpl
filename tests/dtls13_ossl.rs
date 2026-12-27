@@ -60,21 +60,25 @@ fn exchange(dimpl_is_client: bool) {
     for _ in 0..40 {
         dtls.handle_timeout(Instant::now()).unwrap();
         openssl.handle_handshake(&mut events).unwrap();
-        while let Some(packet) = openssl.poll_datagram() {
-            dtls.handle_packet(&packet).unwrap();
-        }
+        // Poll dimpl to Timeout after every packet.
         loop {
-            match dtls.poll_output(&mut buf) {
-                Output::Packet(data) => openssl.handle_receive(data, &mut events).unwrap(),
-                Output::Connected => connected = true,
-                Output::PeerCert(cert) => peer_cert = Some(cert.to_vec()),
-                Output::KeyingMaterial(km, profile) => {
-                    dimpl_keys = Some((km.as_ref().to_vec(), profile));
+            loop {
+                match dtls.poll_output(&mut buf) {
+                    Output::Packet(data) => openssl.handle_receive(data, &mut events).unwrap(),
+                    Output::Connected => connected = true,
+                    Output::PeerCert(cert) => peer_cert = Some(cert.to_vec()),
+                    Output::KeyingMaterial(km, profile) => {
+                        dimpl_keys = Some((km.as_ref().to_vec(), profile));
+                    }
+                    Output::ApplicationData(data) => received_by_dimpl.extend_from_slice(data),
+                    Output::Timeout(_) => break,
+                    other => panic!("unexpected output: {other:?}"),
                 }
-                Output::ApplicationData(data) => received_by_dimpl.extend_from_slice(data),
-                Output::Timeout(_) => break,
-                other => panic!("unexpected output: {other:?}"),
             }
+            let Some(packet) = openssl.poll_datagram() else {
+                break;
+            };
+            dtls.handle_packet(&packet).unwrap();
         }
         for event in events.drain(..) {
             match event {

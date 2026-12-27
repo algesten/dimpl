@@ -4,7 +4,8 @@
 //!
 //! Not covered here because WolfSSL can't do it in this setup:
 //! - SRTP keying material: the server doesn't negotiate `use_srtp` by default.
-//! - HelloRetryRequest from the server: it accepts every group dimpl offers.
+//! - HelloRetryRequest for another group: the server accepts every group dimpl offers,
+//!   so its retry only carries a cookie.
 
 use std::collections::VecDeque;
 use std::sync::Arc;

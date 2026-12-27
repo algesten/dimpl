@@ -18,6 +18,14 @@ use dimpl::{Config, ConfigBuilder, Dtls, DtlsCertificate, NamedGroup, ProtocolVe
 
 use crate::common::{DrainedOutputs, drain_outputs};
 
+const MESSAGES: &[&[u8]] = &[
+    b"Message 1",
+    b"Message 2",
+    b"Message 3 is a bit longer",
+    b"Message 4",
+    b"Message 5 - the final one",
+];
+
 /// Declares one `#[test]` per shared scenario for the given [`Peer`].
 macro_rules! interop_tests {
     ($peer:ty) => {
@@ -97,8 +105,6 @@ pub struct Link<P> {
     now: Instant,
     to_peer: Filter,
     to_dimpl: Filter,
-    /// Deliver datagrams the peer is expected to reject.
-    tolerate_peer_errors: bool,
     dimpl_connected: bool,
     peer_connected: bool,
     dimpl_received: Vec<u8>,
@@ -136,7 +142,6 @@ impl<P: Peer> Link<P> {
             now,
             to_peer: Box::new(|packets| packets),
             to_dimpl: Box::new(|packets| packets),
-            tolerate_peer_errors: false,
             dimpl_connected: false,
             peer_connected: false,
             dimpl_received: Vec::new(),
@@ -222,9 +227,7 @@ impl<P: Peer> Link<P> {
         let mut events = VecDeque::new();
         for packet in packets {
             let result = self.peer.handle_receive(packet, &mut events);
-            if !self.tolerate_peer_errors {
-                result.expect("peer receive");
-            }
+            result.expect("peer receive");
         }
         for event in events {
             match event {
@@ -253,16 +256,6 @@ impl<P: Peer> Link<P> {
             Some(ProtocolVersion::DTLS1_3)
         );
     }
-}
-
-/// A single classical key share, which keeps the ClientHello in one datagram.
-/// WolfSSL doesn't answer a fragmented one.
-pub fn config() -> ConfigBuilder {
-    Config::builder().kx_groups(&[NamedGroup::X25519])
-}
-
-fn build(builder: ConfigBuilder) -> Arc<Config> {
-    Arc::new(builder.build().expect("valid config"))
 }
 
 // =============================================================================
@@ -366,7 +359,6 @@ pub fn client_handles_out_of_order<P: Peer>() {
 pub fn client_recovers_from_corruption<P: Peer>() {
     let mut link = Link::<P>::client(build(config()));
     link.to_peer = corrupt_first();
-    link.tolerate_peer_errors = true;
     link.connect_with_retransmits();
 }
 
@@ -467,7 +459,6 @@ pub fn server_handles_out_of_order<P: Peer>() {
 pub fn server_recovers_from_corruption<P: Peer>() {
     let mut link = Link::<P>::server(build(Config::builder().flight_retries(8)));
     link.to_peer = corrupt_first();
-    link.tolerate_peer_errors = true;
     link.connect_with_retransmits();
 }
 
@@ -481,13 +472,15 @@ pub fn server_small_mtu<P: Peer>() {
 // Shared checks and filters
 // =============================================================================
 
-const MESSAGES: &[&[u8]] = &[
-    b"Message 1",
-    b"Message 2",
-    b"Message 3 is a bit longer",
-    b"Message 4",
-    b"Message 5 - the final one",
-];
+/// A single classical key share, which keeps the ClientHello in one datagram.
+/// WolfSSL doesn't answer a fragmented one.
+fn config() -> ConfigBuilder {
+    Config::builder().kx_groups(&[NamedGroup::X25519])
+}
+
+fn build(builder: ConfigBuilder) -> Arc<Config> {
+    Arc::new(builder.build().expect("valid config"))
+}
 
 /// Each message must arrive before the next one is sent.
 fn check_dimpl_sends<P: Peer>(link: &mut Link<P>, messages: &[&[u8]]) {
