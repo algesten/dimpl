@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Run DTLS 1.3 interop tests against OpenSSL 4.1 #243
   * Send certificate chains and emit peer intermediates before the leaf #241
   * Fix server panic when a packet arrives before the first timeout #240
   * Switch to `rust-crypto` for `PSK_AES128_CCM_8` (breaking) #238
