@@ -266,6 +266,31 @@ fn rejected_extensions_and_corrected_hello_share_original_deadline() {
 }
 
 #[test]
+fn server_can_receive_client_hello_before_first_timeout() {
+    let now = Instant::now();
+    let certificate = generate_self_signed_certificate().expect("certificate");
+    let config = Arc::new(
+        Config::builder()
+            .use_server_cookie(false)
+            .build()
+            .expect("valid config"),
+    );
+    for &(client_version, server_version) in PAIRS {
+        let mut client = client_version.endpoint(config.clone(), certificate.clone(), now);
+        let mut server = server_version.endpoint(config.clone(), certificate.clone(), now);
+        client.set_active(true);
+        client.handle_timeout(now).expect("start client");
+
+        // exchange delivers the client's first flight before ticking the server.
+        let (client_out, server_out) = exchange(&mut client, &mut server, now);
+        assert!(
+            client_out.connected && server_out.connected,
+            "{client_version:?} to {server_version:?}"
+        );
+    }
+}
+
+#[test]
 fn initial_poll_schedules_client_progress_without_spinning_idle_servers() {
     let base = Instant::now();
     let certificate = generate_self_signed_certificate().expect("certificate");

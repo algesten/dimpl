@@ -256,6 +256,7 @@ impl Server {
             return Ok(());
         }
 
+        self.ensure_random()?;
         // In auto-sense mode, buffer raw packets while still waiting for
         // the ClientHello so they can be replayed to Server12 on fallback.
         if self.auto_mode && !self.hello_retry && self.state == State::AwaitClientHello {
@@ -313,14 +314,19 @@ impl Server {
     /// Handle a timeout event.
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
         self.last_now = now;
-        if self.random.is_none() {
-            self.random = Some(self.engine.random()?);
-        }
+        self.ensure_random()?;
         self.engine.handle_timeout(now)?;
         match self.make_progress() {
             Ok(()) => Ok(()),
             Err(e) => e.into_public_error().map_or(Ok(()), Err),
         }
+    }
+
+    fn ensure_random(&mut self) -> Result<(), Error> {
+        if self.random.is_none() {
+            self.random = Some(self.engine.random()?);
+        }
+        Ok(())
     }
 
     fn initiate_key_update(&mut self) -> Result<(), Error> {
@@ -661,7 +667,7 @@ impl State {
     }
 
     fn send_server_hello(self, server: &mut Server) -> Result<Self, InternalError> {
-        // unwrap: is ok because we set the random in handle_timeout
+        // unwrap: both packet and timeout handling initialize the random before advancing
         let random = server.random.unwrap();
 
         // Extract stored data from extension_data
