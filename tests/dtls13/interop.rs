@@ -244,6 +244,13 @@ impl<P: Peer> Link<P> {
         datagrams.any(|datagram| datagram.windows(bytes.len()).any(|window| window == bytes))
     }
 
+    /// Size of the largest datagram delivered to dimpl.
+    #[allow(unused)] // Not every peer needs it.
+    pub fn max_peer_packet(&self) -> usize {
+        let sizes = self.dimpl_datagrams.iter().map(Vec::len);
+        sizes.max().unwrap_or(0)
+    }
+
     fn is_connected(&self) -> bool {
         self.dimpl_connected && self.peer_connected
     }

@@ -58,7 +58,7 @@ impl io::Read for IoBuffer {
             self.incoming.drain(..max);
         }
 
-        Ok(n)
+        Ok(max)
     }
 }
 

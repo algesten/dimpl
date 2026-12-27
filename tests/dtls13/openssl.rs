@@ -35,6 +35,34 @@ fn client_hrr_flow() {
     );
 }
 
+#[test]
+fn client_small_peer_mtu() {
+    check_small_peer_mtu(true);
+}
+
+#[test]
+fn server_small_peer_mtu() {
+    check_small_peer_mtu(false);
+}
+
+/// dimpl must reassemble the handshake messages OpenSSL fragments.
+fn check_small_peer_mtu(dimpl_is_client: bool) {
+    let mut peer = OsslDtlsCert::new(DtlsCertOptions::default())
+        .new_dtls_impl()
+        .expect("OpenSSL endpoint");
+    peer.set_mtu(256).expect("OpenSSL MTU");
+    peer.set_active(!dimpl_is_client);
+    if !dimpl_is_client {
+        let connected = peer.handle_handshake(&mut VecDeque::new());
+        connected.expect("OpenSSL ClientHello");
+    }
+
+    let config = Arc::new(Config::default());
+    let mut link = Link::new(config, Dtls::new_13, peer, dimpl_is_client);
+    link.connect();
+    assert!(link.max_peer_packet() <= 256, "{}", link.max_peer_packet());
+}
+
 impl Peer for OsslDtlsImpl {
     fn new(is_server: bool) -> Self {
         let mut openssl = OsslDtlsCert::new(DtlsCertOptions::default())

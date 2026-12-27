@@ -78,6 +78,11 @@ impl OsslDtlsImpl {
         self.tls.set_active(active);
     }
 
+    /// Override the default MTU. Must be called before the handshake starts.
+    pub fn set_mtu(&mut self, mtu: u32) -> Result<(), CryptoError> {
+        self.tls.set_mtu(mtu)
+    }
+
     pub fn is_active(&self) -> Option<bool> {
         self.tls.is_active()
     }
@@ -204,6 +209,8 @@ pub fn dtls_create_ctx_with_groups(
     let mut options = SslOptions::empty();
     options.insert(SslOptions::SINGLE_ECDH_USE);
     options.insert(SslOptions::NO_DTLSV1);
+    // Without this OpenSSL ignores the configured MTU and falls back to 256 bytes.
+    options.insert(SslOptions::NO_QUERY_MTU);
     ctx.set_options(options);
 
     // Enable DHE cipher suites by setting temporary DH parameters
