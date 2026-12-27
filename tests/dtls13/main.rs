@@ -1,11 +1,13 @@
 #![cfg(any(feature = "aws-lc-rs", feature = "rust-crypto"))]
 
-#[cfg(not(windows))]
+#[cfg(all(feature = "rcgen", not(windows)))]
 #[path = "../wolfssl/mod.rs"]
 mod wolfssl_helper;
 
 mod ack;
 mod common;
+#[cfg(all(feature = "rcgen", not(windows)))]
+mod interop;
 #[cfg(feature = "rcgen")]
 #[path = "../common/mod.rs"]
 mod shared;
@@ -22,5 +24,5 @@ mod rcgen {
     mod retransmit;
 }
 
-#[cfg(not(windows))]
+#[cfg(all(feature = "rcgen", not(windows)))]
 mod wolfssl;

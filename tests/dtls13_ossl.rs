@@ -4,6 +4,16 @@
 #[path = "ossl/mod.rs"]
 mod ossl_helper;
 
+#[cfg(feature = "rcgen")]
+#[path = "dtls13/common.rs"]
+mod common;
+#[cfg(feature = "rcgen")]
+#[path = "dtls13/interop.rs"]
+mod interop;
+#[cfg(feature = "rcgen")]
+#[path = "dtls13/openssl.rs"]
+mod openssl_interop;
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;

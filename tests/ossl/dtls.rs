@@ -94,19 +94,21 @@ impl OsslDtlsImpl {
             return Ok(());
         }
 
-        let mut buf = vec![0; 2000];
-        let n = match self.tls.read(&mut buf) {
-            Ok(v) => v,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                return Ok(());
-            }
-            Err(e) => return Err(e.into()),
-        };
-        buf.truncate(n);
+        // A datagram can hold several records, and each read returns one.
+        loop {
+            let mut buf = vec![0; 2000];
+            let n = match self.tls.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(v) => v,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(());
+                }
+                Err(e) => return Err(e.into()),
+            };
+            buf.truncate(n);
 
-        o.push_back(DtlsEvent::Data(buf));
-
-        Ok(())
+            o.push_back(DtlsEvent::Data(buf));
+        }
     }
 
     pub fn poll_datagram(&mut self) -> Option<super::DatagramSend> {
