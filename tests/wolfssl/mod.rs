@@ -251,25 +251,6 @@ impl WolfDtlsImpl {
         self.session.io_cb_mut().pop_outgoing()
     }
 
-    /// Drain any pending application data (call before handle_receive if needed)
-    pub fn drain_pending_data(&mut self, events: &mut VecDeque<DtlsEvent>) {
-        if !self.is_connected {
-            return;
-        }
-        loop {
-            let mut buf = BytesMut::with_capacity(2048);
-            match self.session.try_read(&mut buf) {
-                Ok(Poll::Ready(n)) if n > 0 => {
-                    events.push_back(DtlsEvent::Data(buf[..n].to_vec()));
-                }
-                Ok(Poll::AppData(data)) => {
-                    events.push_back(DtlsEvent::Data(data.to_vec()));
-                }
-                _ => break,
-            }
-        }
-    }
-
     /// Write application data.
     pub fn write(&mut self, data: &[u8]) -> Result<(), WolfError> {
         let mut buf = BytesMut::from(data);

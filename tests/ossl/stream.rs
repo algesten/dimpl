@@ -60,6 +60,13 @@ where
         self.active = Some(active);
     }
 
+    pub fn set_mtu(&mut self, mtu: u32) -> Result<(), CryptoError> {
+        let State::Init(ssl, _) = &mut self.state else {
+            panic!("set_mtu must be called before the handshake");
+        };
+        Ok(ssl.set_mtu(mtu)?)
+    }
+
     pub fn complete_handshake_until_block(&mut self) -> Result<bool, CryptoError> {
         if let Err(e) = self.handshaken() {
             if e.kind() == io::ErrorKind::WouldBlock {

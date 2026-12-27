@@ -28,6 +28,9 @@ fn run_client_server_with_mtu(mtu: usize) -> (usize, usize) {
         .new_dtls_impl()
         .expect("Failed to create DTLS server");
 
+    // OpenSSL rejects an MTU below 256
+    server.set_mtu(mtu.max(256) as u32).expect("OpenSSL MTU");
+
     // Server is passive
     server.set_active(false);
 

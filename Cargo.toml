@@ -74,7 +74,7 @@ ml-kem = { version = "0.3.4", optional = true, features = ["getrandom", "zeroize
 rcgen = { version = "0.14.7", default-features = false, optional = true }
 
 [dev-dependencies]
-openssl = { version = "0.10.80", features = ["vendored"] }
+openssl = { version = "0.10.83", features = ["vendored"] }
 libc = "0.2"
 env_logger = "0.11.9"
 x509-parser = "0.18"
