@@ -206,6 +206,7 @@ impl Server {
     }
 
     pub fn handle_packet(&mut self, packet: &[u8]) -> Result<(), Error> {
+        self.ensure_random()?;
         match self
             .engine
             .parse_packet(packet)
@@ -237,14 +238,19 @@ impl Server {
 
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
         self.last_now = now;
-        if self.random.is_none() {
-            self.random = Some(Random::new_with_time(now, &mut self.engine.rng)?);
-        }
+        self.ensure_random()?;
         self.engine.handle_timeout(now)?;
         match self.make_progress() {
             Ok(()) => Ok(()),
             Err(e) => e.into_public_error().map_or(Ok(()), Err),
         }
+    }
+
+    fn ensure_random(&mut self) -> Result<(), Error> {
+        if self.random.is_none() {
+            self.random = Some(Random::new_with_time(self.last_now, &mut self.engine.rng)?);
+        }
+        Ok(())
     }
 
     /// Send application data when the server is in the Running state
@@ -499,7 +505,7 @@ impl State {
         server.engine.flight_begin(4);
 
         let session_id = server.session_id.unwrap_or_else(SessionId::empty);
-        // unwrap: is ok because we set the random in handle_timeout
+        // unwrap: both packet and timeout handling initialize the random before advancing
         let random = server.random.unwrap();
         let negotiated_srtp_profile = server.negotiated_srtp_profile;
         let extension_data = &mut server.extension_data;
@@ -558,7 +564,7 @@ impl State {
         let client_random = server.client_random.ok_or(Error::InvalidState(
             crate::InvalidStateError::NoClientRandom,
         ))?;
-        // unwrap: is ok because we set the random in handle_timeout
+        // unwrap: both packet and timeout handling initialize the random before advancing
         let server_random = server.random.unwrap();
 
         // Select ECDHE group from the intersection of:
@@ -882,7 +888,7 @@ impl State {
         };
         let server_random_buf = {
             let mut b = Buf::new();
-            // unwrap: is ok because we set the random in handle_timeout
+            // unwrap: both packet and timeout handling initialize the random before advancing
             server.random.unwrap().serialize(&mut b);
             b
         };
