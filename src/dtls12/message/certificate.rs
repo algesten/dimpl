@@ -42,15 +42,24 @@ impl Certificate {
     }
 
     pub fn serialize(&self, buf: &[u8], output: &mut Buf) {
-        let total_len: usize = self
+        self.serialize_with_intermediates(buf, &[], output);
+    }
+
+    pub fn serialize_with_intermediates(
+        &self,
+        buf: &[u8],
+        intermediates: &[Vec<u8>],
+        output: &mut Buf,
+    ) {
+        let certs = self
             .certificate_list
             .iter()
-            .map(|cert| 3 + cert.as_slice(buf).len())
-            .sum();
+            .map(|cert| cert.as_slice(buf))
+            .chain(intermediates.iter().map(Vec::as_slice));
+        let total_len: usize = certs.clone().map(|der| 3 + der.len()).sum();
         output.extend_from_slice(&(total_len as u32).to_be_bytes()[1..]);
 
-        for cert in &self.certificate_list {
-            let cert_data = cert.as_slice(buf);
+        for cert_data in certs {
             output.extend_from_slice(&(cert_data.len() as u32).to_be_bytes()[1..]);
             output.extend_from_slice(cert_data);
         }
