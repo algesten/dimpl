@@ -205,7 +205,7 @@ enum PollOutput<'a> {
 
 impl Engine {
     pub fn new(config: Arc<Config>, certificate: DtlsCertificate) -> Self {
-        let mut rng = SeededRng::new(config.rng_seed(), config.crypto_provider().secure_random);
+        let mut rng = SeededRng::from_config(&config);
 
         let timers = HandshakeTimers::new(&config, &mut rng);
 
@@ -2855,12 +2855,11 @@ mod tests {
     fn timing_resend_queue_failure_is_fatal() {
         let now = Instant::now();
         let certificate = generate_self_signed_certificate().expect("certificate");
-        let config = Arc::new(
-            Config::builder()
-                .dangerously_set_rng_seed(42)
-                .build()
-                .expect("valid config"),
-        );
+        #[cfg(feature = "seeded-rng")]
+        let builder = Config::builder().dangerously_set_rng_seed(42);
+        #[cfg(not(feature = "seeded-rng"))]
+        let builder = Config::builder();
+        let config = Arc::new(builder.build().expect("valid config"));
         let mut engine = Engine::new(config, certificate);
         engine.flight_begin(1);
         engine

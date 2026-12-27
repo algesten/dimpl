@@ -72,6 +72,7 @@ pub struct Config {
     flight_retries: usize,
     handshake_timeout: Duration,
     crypto_provider: CryptoProvider,
+    #[cfg(feature = "seeded-rng")]
     rng_seed: Option<u64>,
     aead_encryption_limit: u64,
     dtls12_cipher_suites: Option<Vec<Dtls12CipherSuite>>,
@@ -94,6 +95,7 @@ impl Config {
             flight_retries: 4,
             handshake_timeout: Duration::from_secs(40),
             crypto_provider: None,
+            #[cfg(feature = "seeded-rng")]
             rng_seed: None,
             aead_encryption_limit: 1 << 23,
             dtls12_cipher_suites: None,
@@ -181,6 +183,8 @@ impl Config {
 
     /// Optional seed for deterministic random number generation.
     ///
+    /// Requires the `seeded-rng` feature (enabled by default).
+    ///
     /// When set, most non-cryptographic randomness (backoff jitter, TLS random bytes,
     /// AEAD nonces, cookie secrets) will be deterministic based on this seed.
     /// This is useful for testing and reproducibility.
@@ -188,6 +192,7 @@ impl Config {
     ///
     /// Note: Cryptographic operations (key exchange, signatures) always use
     /// secure system randomness regardless of this setting.
+    #[cfg(feature = "seeded-rng")]
     #[inline(always)]
     pub fn rng_seed(&self) -> Option<u64> {
         self.rng_seed
@@ -335,6 +340,7 @@ pub struct ConfigBuilder {
     flight_retries: usize,
     handshake_timeout: Duration,
     crypto_provider: Option<CryptoProvider>,
+    #[cfg(feature = "seeded-rng")]
     rng_seed: Option<u64>,
     aead_encryption_limit: u64,
     dtls12_cipher_suites: Option<Vec<Dtls12CipherSuite>>,
@@ -459,6 +465,8 @@ impl ConfigBuilder {
 
     /// Set a seed for deterministic random number generation.
     ///
+    /// Requires the `seeded-rng` feature (enabled by default).
+    ///
     /// When set, most non-cryptographic randomness (backoff jitter, TLS random bytes,
     /// AEAD nonces, cookie secrets) will be deterministic based on this seed.
     ///
@@ -467,6 +475,7 @@ impl ConfigBuilder {
     ///
     /// Note: Cryptographic operations (key exchange, signatures) always use
     /// secure system randomness regardless of this setting.
+    #[cfg(feature = "seeded-rng")]
     pub fn dangerously_set_rng_seed(mut self, seed: u64) -> Self {
         self.rng_seed = Some(seed);
         self
@@ -699,6 +708,7 @@ impl ConfigBuilder {
             flight_retries: self.flight_retries,
             handshake_timeout: self.handshake_timeout,
             crypto_provider,
+            #[cfg(feature = "seeded-rng")]
             rng_seed: self.rng_seed,
             aead_encryption_limit: self.aead_encryption_limit,
             dtls12_cipher_suites: self.dtls12_cipher_suites,
@@ -737,8 +747,8 @@ impl fmt::Debug for Psk {
 
 impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Config")
-            .field("mtu", &self.mtu)
+        let mut s = f.debug_struct("Config");
+        s.field("mtu", &self.mtu)
             .field("max_queue_rx", &self.max_queue_rx)
             .field("max_queue_tx", &self.max_queue_tx)
             .field(
@@ -749,9 +759,10 @@ impl fmt::Debug for Config {
             .field("flight_start_rto", &self.flight_start_rto)
             .field("flight_retries", &self.flight_retries)
             .field("handshake_timeout", &self.handshake_timeout)
-            .field("crypto_provider", &self.crypto_provider)
-            .field("rng_seed", &self.rng_seed)
-            .field("aead_encryption_limit", &self.aead_encryption_limit)
+            .field("crypto_provider", &self.crypto_provider);
+        #[cfg(feature = "seeded-rng")]
+        s.field("rng_seed", &self.rng_seed);
+        s.field("aead_encryption_limit", &self.aead_encryption_limit)
             .field("dtls12_cipher_suites", &self.dtls12_cipher_suites)
             .field("dtls13_cipher_suites", &self.dtls13_cipher_suites)
             .field("kx_groups", &self.kx_groups)
@@ -763,8 +774,8 @@ impl fmt::Debug for Config {
 
 impl fmt::Debug for ConfigBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ConfigBuilder")
-            .field("mtu", &self.mtu)
+        let mut s = f.debug_struct("ConfigBuilder");
+        s.field("mtu", &self.mtu)
             .field("max_queue_rx", &self.max_queue_rx)
             .field("max_queue_tx", &self.max_queue_tx)
             .field(
@@ -775,9 +786,10 @@ impl fmt::Debug for ConfigBuilder {
             .field("flight_start_rto", &self.flight_start_rto)
             .field("flight_retries", &self.flight_retries)
             .field("handshake_timeout", &self.handshake_timeout)
-            .field("crypto_provider", &self.crypto_provider)
-            .field("rng_seed", &self.rng_seed)
-            .field("aead_encryption_limit", &self.aead_encryption_limit)
+            .field("crypto_provider", &self.crypto_provider);
+        #[cfg(feature = "seeded-rng")]
+        s.field("rng_seed", &self.rng_seed);
+        s.field("aead_encryption_limit", &self.aead_encryption_limit)
             .field("dtls12_cipher_suites", &self.dtls12_cipher_suites)
             .field("dtls13_cipher_suites", &self.dtls13_cipher_suites)
             .field("kx_groups", &self.kx_groups)

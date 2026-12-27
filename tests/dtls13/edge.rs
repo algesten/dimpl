@@ -2169,6 +2169,7 @@ fn dtls13_half_closed_local_no_ack() {
 
 /// Regression for #213: with a fragmented server flight and a middle datagram
 /// dropped, a zero-floor timer driver must not busy-loop on handshake ACKs.
+#[cfg(feature = "seeded-rng")]
 #[test]
 fn handshake_ack_gap_does_not_busy_loop() {
     // Fragment an ordinary certificate flight without requiring a separate crypto backend.
