@@ -399,6 +399,8 @@ impl ConfigBuilder {
     /// Each call replaces the previous list. The default list is empty.
     ///
     /// At most 31 intermediates can accompany the leaf.
+    /// Large chains may also need a higher [`max_queue_tx`](Self::max_queue_tx)
+    /// on the sender and [`max_queue_rx`](Self::max_queue_rx) on the receiver.
     pub fn intermediates(mut self, certs: impl IntoIterator<Item = Vec<u8>>) -> Self {
         self.intermediates = certs.into_iter().collect();
         self
