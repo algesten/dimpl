@@ -67,6 +67,7 @@ pub struct Config {
     max_queue_rx: usize,
     max_queue_tx: usize,
     require_client_certificate: bool,
+    intermediates: Vec<Vec<u8>>,
     use_server_cookie: bool,
     flight_start_rto: Duration,
     flight_retries: usize,
@@ -89,6 +90,7 @@ impl Config {
             max_queue_rx: 30,
             max_queue_tx: 10,
             require_client_certificate: true,
+            intermediates: Vec::new(),
             use_server_cookie: true,
             flight_start_rto: Duration::from_secs(1),
             flight_retries: 4,
@@ -135,6 +137,10 @@ impl Config {
     #[inline(always)]
     pub fn require_client_certificate(&self) -> bool {
         self.require_client_certificate
+    }
+
+    pub(crate) fn intermediates(&self) -> &[Vec<u8>] {
+        &self.intermediates
     }
 
     /// Whether the server sends a cookie exchange before the handshake.
@@ -330,6 +336,7 @@ pub struct ConfigBuilder {
     max_queue_rx: usize,
     max_queue_tx: usize,
     require_client_certificate: bool,
+    intermediates: Vec<Vec<u8>>,
     use_server_cookie: bool,
     flight_start_rto: Duration,
     flight_retries: usize,
@@ -382,6 +389,20 @@ impl ConfigBuilder {
     /// combining this builder with [`with_psk_server`](Self::with_psk_server).
     pub fn require_client_certificate(mut self, require: bool) -> Self {
         self.require_client_certificate = require;
+        self
+    }
+
+    /// Set the intermediate certificates to send after the local leaf.
+    ///
+    /// Supply one DER-encoded certificate per item in wire order, starting
+    /// with the issuer of the leaf. The leaf and key stay in `DtlsCertificate`.
+    /// Each call replaces the previous list. The default list is empty.
+    ///
+    /// At most 31 intermediates can accompany the leaf.
+    /// Large chains may also need a higher [`max_queue_tx`](Self::max_queue_tx)
+    /// on the sender and [`max_queue_rx`](Self::max_queue_rx) on the receiver.
+    pub fn intermediates(mut self, certs: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        self.intermediates = certs.into_iter().collect();
         self
     }
 
@@ -586,6 +607,10 @@ impl ConfigBuilder {
     /// 4. RustCrypto provider (if `rust-crypto` feature is enabled)
     /// 5. Panic if no provider is available
     pub fn build(self) -> Result<Config, Error> {
+        // Both versions support 32 entries including the leaf.
+        if self.intermediates.len() > 31 || self.intermediates.iter().any(Vec::is_empty) {
+            return Err(ConfigError::InvalidIntermediates.into());
+        }
         if self.handshake_timeout.is_zero() || self.handshake_timeout > MAX_TIMING_DURATION {
             return Err(ConfigError::InvalidHandshakeTimeout.into());
         }
@@ -694,6 +719,7 @@ impl ConfigBuilder {
             max_queue_rx: self.max_queue_rx,
             max_queue_tx: self.max_queue_tx,
             require_client_certificate: self.require_client_certificate,
+            intermediates: self.intermediates,
             use_server_cookie: self.use_server_cookie,
             flight_start_rto: self.flight_start_rto,
             flight_retries: self.flight_retries,

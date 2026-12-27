@@ -897,10 +897,11 @@ impl State {
             server.client_certificates.push(buf);
         }
 
-        // Emit PeerCert event
-        if !server.client_certificates.is_empty() {
-            server.local_events.push_back(LocalEvent::PeerCert);
-        }
+        server.local_events.extend(
+            (0..server.client_certificates.len())
+                .rev()
+                .map(LocalEvent::PeerCert),
+        );
 
         // Client's Certificate means our flight was received; stop retransmitting
         server.engine.flight_stop_resend_timers();

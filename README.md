@@ -62,7 +62,9 @@ Four constructors control which DTLS version is used:
 - **Extended Master Secret** ([RFC 7627]) is negotiated and enforced (DTLS 1.2).
 
 ### Certificate model
-During the handshake the engine emits
+Use `ConfigBuilder::intermediates` to send a chain in issuer order after the leaf.
+The peer receives one `Output::Intermediate` per intermediate in reverse wire
+order, followed by
 [`Output::PeerCert`][peer_cert] with the peer's leaf
 certificate (DER). The crate uses that certificate to verify DTLS
 handshake messages, but it does not perform any PKI validation. Your
@@ -84,6 +86,7 @@ references into your provided buffer:
 - `BufferTooSmall { needed }`: resize the poll buffer and retry
 - `Timeout(Instant)`: schedule a timer and call `handle_timeout` at/after it
 - `Connected`: handshake complete
+- `Intermediate(&[u8])`: peer intermediates (DER), in reverse wire order
 - `PeerCert(&[u8])`: peer leaf certificate (DER) — validate in your app
 - `KeyingMaterial(KeyingMaterial, SrtpProfile)`: DTLS‑SRTP export
 - `ApplicationData(&[u8])`: plaintext received from peer
@@ -136,6 +139,9 @@ fn example_event_loop(mut dtls: Dtls) -> Result<(), dimpl::Error> {
                 Output::Timeout(t) => { next_wake = Some(t); break; }
                 Output::Connected => {
                     // DTLS established — application may start sending
+                }
+                Output::Intermediate(_der) => {
+                    // Save this intermediate for validation at PeerCert.
                 }
                 Output::PeerCert(_der) => {
                     // Inspect peer leaf certificate if desired

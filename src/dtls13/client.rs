@@ -129,7 +129,7 @@ pub struct Client {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LocalEvent {
-    PeerCert,
+    PeerCert(usize),
     Connected,
     KeyingMaterial(ArrayVec<u8, 88>, SrtpProfile),
 }
@@ -819,10 +819,11 @@ impl State {
             client.server_certificates.push(buf);
         }
 
-        // Emit PeerCert event
-        if !client.server_certificates.is_empty() {
-            client.local_events.push_back(LocalEvent::PeerCert);
-        }
+        client.local_events.extend(
+            (0..client.server_certificates.len())
+                .rev()
+                .map(LocalEvent::PeerCert),
+        );
 
         client.engine.advance_peer_handshake_seq();
         Ok(Self::AwaitCertificateVerify)
@@ -1365,15 +1366,18 @@ pub(crate) fn handshake_create_certificate(
     src.extend_from_slice(context);
     let context_end = src.len();
 
-    let cert_start = src.len();
-    src.extend_from_slice(engine.certificate_der());
-    let cert_end = src.len();
-
     let mut certificate_list = ArrayVec::new();
-    certificate_list.push(CertificateEntry {
-        cert: Asn1Cert(cert_start..cert_end),
-        extensions_range: 0..0,
-    });
+    let chain = std::iter::once(engine.certificate_der())
+        .chain(engine.config().intermediates().iter().map(Vec::as_slice));
+    for der in chain {
+        let start = src.len();
+        src.extend_from_slice(der);
+        // ConfigBuilder reserves one slot for the leaf.
+        certificate_list.push(CertificateEntry {
+            cert: Asn1Cert(start..src.len()),
+            extensions_range: 0..0,
+        });
+    }
 
     let certificate = Certificate {
         context_range: context_start..context_end,
@@ -1516,13 +1520,17 @@ impl LocalEvent {
         peer_certs: &[Buf],
     ) -> Result<Output<'a>, (Self, usize)> {
         match self {
-            LocalEvent::PeerCert => {
-                let l = peer_certs[0].len();
+            LocalEvent::PeerCert(index) => {
+                let l = peer_certs[index].len();
                 if l > buf.len() {
                     return Err((self, l));
                 }
-                buf[..l].copy_from_slice(&peer_certs[0]);
-                Ok(Output::PeerCert(&buf[..l]))
+                buf[..l].copy_from_slice(&peer_certs[index]);
+                if index == 0 {
+                    Ok(Output::PeerCert(&buf[..l]))
+                } else {
+                    Ok(Output::Intermediate(&buf[..l]))
+                }
             }
             LocalEvent::Connected => Ok(Output::Connected),
             LocalEvent::KeyingMaterial(m, profile) => {

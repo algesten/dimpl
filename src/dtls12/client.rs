@@ -89,7 +89,7 @@ pub struct Client {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LocalEvent {
-    PeerCert,
+    PeerCert(usize),
     Connected,
     KeyingMaterial(ArrayVec<u8, 88>, SrtpProfile),
 }
@@ -956,9 +956,11 @@ impl State {
         }
 
         // Send the server certificate as an event
-        if !client.server_certificates.is_empty() {
-            client.local_events.push_back(LocalEvent::PeerCert);
-        }
+        client.local_events.extend(
+            (0..client.server_certificates.len())
+                .rev()
+                .map(LocalEvent::PeerCert),
+        );
 
         if client.certificate_verify {
             Ok(Self::SendCertificate)
@@ -1514,13 +1516,17 @@ impl LocalEvent {
         peer_certs: &[Buf],
     ) -> Result<Output<'a>, (Self, usize)> {
         match self {
-            LocalEvent::PeerCert => {
-                let l = peer_certs[0].len();
+            LocalEvent::PeerCert(index) => {
+                let l = peer_certs[index].len();
                 if l > buf.len() {
                     return Err((self, l));
                 }
-                buf[..l].copy_from_slice(&peer_certs[0]);
-                Ok(Output::PeerCert(&buf[..l]))
+                buf[..l].copy_from_slice(&peer_certs[index]);
+                if index == 0 {
+                    Ok(Output::PeerCert(&buf[..l]))
+                } else {
+                    Ok(Output::Intermediate(&buf[..l]))
+                }
             }
             LocalEvent::Connected => Ok(Output::Connected),
             LocalEvent::KeyingMaterial(m, profile) => {

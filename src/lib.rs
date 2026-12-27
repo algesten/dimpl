@@ -60,7 +60,9 @@
 //! - **Extended Master Secret** ([RFC 7627]) is negotiated and enforced (DTLS 1.2).
 //!
 //! ## Certificate model
-//! During the handshake the engine emits
+//! Use `ConfigBuilder::intermediates` to send a chain in issuer order after the leaf.
+//! The peer receives one `Output::Intermediate` per intermediate in reverse wire
+//! order, followed by
 //! [`Output::PeerCert`][peer_cert] with the peer's leaf
 //! certificate (DER). The crate uses that certificate to verify DTLS
 //! handshake messages, but it does not perform any PKI validation. Your
@@ -82,6 +84,7 @@
 //! - `BufferTooSmall { needed }`: resize the poll buffer and retry
 //! - `Timeout(Instant)`: schedule a timer and call `handle_timeout` at/after it
 //! - `Connected`: handshake complete
+//! - `Intermediate(&[u8])`: peer intermediates (DER), in reverse wire order
 //! - `PeerCert(&[u8])`: peer leaf certificate (DER) — validate in your app
 //! - `KeyingMaterial(KeyingMaterial, SrtpProfile)`: DTLS‑SRTP export
 //! - `ApplicationData(&[u8])`: plaintext received from peer
@@ -136,6 +139,9 @@
 //!                 Output::Timeout(t) => { next_wake = Some(t); break; }
 //!                 Output::Connected => {
 //!                     // DTLS established — application may start sending
+//!                 }
+//!                 Output::Intermediate(_der) => {
+//!                     // Save this intermediate for validation at PeerCert.
 //!                 }
 //!                 Output::PeerCert(_der) => {
 //!                     // Inspect peer leaf certificate if desired
@@ -958,6 +964,12 @@ pub enum Output<'a> {
     Timeout(Instant),
     /// The handshake completed and the connection is established.
     Connected,
+    /// An intermediate certificate sent by the peer, in DER encoding.
+    ///
+    /// These events arrive in reverse wire order, ending with the issuer
+    /// of the leaf, followed by [`Output::PeerCert`]. The application must
+    /// validate the chain against its own trust anchors.
+    Intermediate(&'a [u8]),
     /// The peer's leaf certificate in DER encoding.
     ///
     /// Applications must validate this certificate independently (chain,
@@ -978,6 +990,7 @@ impl fmt::Debug for Output<'_> {
             Self::BufferTooSmall { needed } => write!(f, "BufferTooSmall({needed})"),
             Self::Timeout(v) => write!(f, "Timeout({:?})", v),
             Self::Connected => write!(f, "Connected"),
+            Self::Intermediate(v) => write!(f, "Intermediate({})", v.len()),
             Self::PeerCert(v) => write!(f, "PeerCert({})", v.len()),
             Self::KeyingMaterial(v, p) => write!(f, "KeyingMaterial({}, {:?})", v.len(), p),
             Self::ApplicationData(v) => write!(f, "ApplicationData({})", v.len()),

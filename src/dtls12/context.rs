@@ -437,7 +437,7 @@ impl CryptoContext {
         let AuthMode::Certificate { certificate, .. } = &self.auth else {
             panic!("serialize_client_certificate called in PSK mode");
         };
-        cert.serialize(certificate, output);
+        cert.serialize_with_intermediates(certificate, self.config.intermediates(), output);
     }
 
     /// Sign the provided data using the client's private key.

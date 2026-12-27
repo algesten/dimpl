@@ -139,16 +139,90 @@ fn generated_certificates_complete_a_handshake() {
                 server.set_active(false);
 
                 let (client_saw, server_saw) = handshake(&mut client, &mut server, now, &context);
+                assert!(client_saw.intermediates.is_empty());
+                assert!(server_saw.intermediates.is_empty());
                 assert_eq!(
-                    client_saw, server_cert.certificate,
+                    client_saw.peer_cert,
+                    Some(server_cert.certificate),
                     "{context}: client's peer"
                 );
                 assert_eq!(
-                    server_saw, client_cert.certificate,
+                    server_saw.peer_cert,
+                    Some(client_cert.certificate),
                     "{context}: server's peer"
                 );
             }
         }
+    }
+}
+
+#[test]
+fn intermediate_events_precede_the_leaf_in_reverse_wire_order() {
+    let versions: [(NewDtls, NewDtls); 5] = [
+        (Dtls::new_12, Dtls::new_12),
+        (Dtls::new_13, Dtls::new_13),
+        (Dtls::new_auto, Dtls::new_auto),
+        (Dtls::new_12, Dtls::new_auto),
+        (Dtls::new_auto, Dtls::new_12),
+    ];
+    for (name, provider) in providers() {
+        // Only transport and ordering are under test. Each DER value is distinct.
+        let generate =
+            || generate_self_signed_certificate_with(&provider, SCHEMES[0].0).expect("certificate");
+        let parent = generate().certificate;
+        let grandparent = generate().certificate;
+        let client_cert = generate();
+        let server_cert = generate();
+        let config = |chain: Vec<Vec<u8>>| {
+            Arc::new(
+                Config::builder()
+                    .with_crypto_provider(provider.clone())
+                    .intermediates([vec![1]])
+                    .intermediates(chain)
+                    .build()
+                    .expect("valid config"),
+            )
+        };
+        for (new_client, new_server) in versions {
+            let now = Instant::now();
+            let mut client = new_client(config(vec![parent.clone()]), client_cert.clone(), now);
+            let mut server = new_server(
+                config(vec![parent.clone(), grandparent.clone()]),
+                server_cert.clone(),
+                now,
+            );
+            client.set_active(true);
+            server.set_active(false);
+            let (client_saw, server_saw) = handshake(&mut client, &mut server, now, name);
+            assert_eq!(
+                client_saw.intermediates,
+                [grandparent.clone(), parent.clone()]
+            );
+            assert_eq!(
+                server_saw.intermediates.as_slice(),
+                std::slice::from_ref(&parent)
+            );
+            assert_eq!(
+                client_saw.peer_cert.as_ref(),
+                Some(&server_cert.certificate)
+            );
+            assert_eq!(
+                server_saw.peer_cert.as_ref(),
+                Some(&client_cert.certificate)
+            );
+        }
+    }
+}
+
+#[test]
+fn intermediate_list_limits() {
+    for certs in [vec![vec![]], vec![vec![1]; 32]] {
+        assert!(matches!(
+            Config::builder().intermediates(certs).build(),
+            Err(dimpl::Error::ConfigError(
+                dimpl::ConfigError::InvalidIntermediates
+            ))
+        ));
     }
 }
 
@@ -194,7 +268,7 @@ fn handshake(
     server: &mut Dtls,
     mut now: Instant,
     context: &str,
-) -> (Vec<u8>, Vec<u8>) {
+) -> (Side, Side) {
     let mut client_side = Side::default();
     let mut server_side = Side::default();
     for _ in 0..100 {
@@ -213,11 +287,7 @@ fn handshake(
             }
         }
         if client_side.connected && server_side.connected {
-            // unwrap: is ok because both sides send their certificate before they connect
-            return (
-                client_side.peer_cert.unwrap(),
-                server_side.peer_cert.unwrap(),
-            );
+            return (client_side, server_side);
         }
         now += Duration::from_millis(10);
     }
@@ -228,21 +298,33 @@ fn handshake(
 struct Side {
     connected: bool,
     peer_cert: Option<Vec<u8>>,
+    intermediates: Vec<Vec<u8>>,
 }
 
 impl Side {
     /// Polls to `Timeout`, keeping what the handshake reports and returning the packets.
     fn drain(&mut self, endpoint: &mut Dtls) -> Vec<Vec<u8>> {
         let mut packets = Vec::new();
-        let mut buf = vec![0u8; 4096];
+        let mut buf = Vec::new();
         loop {
             match endpoint.poll_output(&mut buf) {
                 Output::Packet(p) => packets.push(p.to_vec()),
                 Output::Connected => self.connected = true,
-                Output::PeerCert(cert) => self.peer_cert = Some(cert.to_vec()),
+                Output::BufferTooSmall { needed } => {
+                    assert!(needed > buf.len());
+                    buf.resize(needed, 0);
+                    continue;
+                }
+                Output::Intermediate(cert) => {
+                    assert!(self.peer_cert.is_none(), "intermediate after leaf");
+                    self.intermediates.push(cert.to_vec());
+                }
+                Output::PeerCert(cert) => assert!(self.peer_cert.replace(cert.to_vec()).is_none()),
                 Output::Timeout(_) => return packets,
                 _ => {}
             }
+            // Force each certificate through the BufferTooSmall retry path.
+            buf.clear();
         }
     }
 }

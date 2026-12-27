@@ -778,7 +778,11 @@ impl State {
                 server.client_certificates.push(cert_data.to_buf());
             }
 
-            server.local_events.push_back(LocalEvent::PeerCert);
+            server.local_events.extend(
+                (0..server.client_certificates.len())
+                    .rev()
+                    .map(LocalEvent::PeerCert),
+            );
         }
 
         Ok(Self::AwaitClientKeyExchange)

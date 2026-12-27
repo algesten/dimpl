@@ -562,6 +562,8 @@ pub enum ConfigError {
     InvalidHandshakeTimeout,
     /// The initial flight RTO is zero or greater than 3650 days.
     InvalidFlightStartRto,
+    /// Too many intermediate certificates or an empty certificate.
+    InvalidIntermediates,
     /// The SRTP profile list contains duplicates.
     InvalidSrtpProfiles,
     /// Cipher-suite filtering removed every available suite.
@@ -1271,6 +1273,9 @@ impl fmt::Display for ConfigError {
             }
             Self::InvalidFlightStartRto => {
                 write!(f, "flight_start_rto must be nonzero and at most 3650 days")
+            }
+            Self::InvalidIntermediates => {
+                write!(f, "expected at most 31 nonempty intermediate certificates")
             }
             Self::InvalidSrtpProfiles => {
                 write!(f, "srtp_profiles must contain no duplicates")
