@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Fix server panic when a packet arrives before the first timeout #240
   * Switch to `rust-crypto` for `PSK_AES128_CCM_8` (breaking) #238
   * Remove unused signature feature
 
