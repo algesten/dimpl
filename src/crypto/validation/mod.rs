@@ -99,7 +99,9 @@ impl CryptoProvider {
         let mut cached = cache
             .lock()
             .expect("crypto provider validation cache poisoned");
-        if let Some((provider, result)) = cached.as_ref() && self == provider {
+        if let Some((provider, result)) = cached.as_ref()
+            && self == provider
+        {
             return result.clone();
         }
 
