@@ -3,12 +3,18 @@
 //! This module defines the validation rules for crypto providers used with dimpl,
 //! based on the documented support in lib.rs.
 
+use std::sync::Mutex;
+
 use arrayvec::ArrayVec;
 
 use super::{Aad, CryptoProvider, Nonce, SupportedDtls12CipherSuite, SupportedKxGroup};
 use crate::buffer::{Buf, TmpBuf};
 use crate::types::{Dtls13CipherSuite, HashAlgorithm, NamedGroup, SignatureAlgorithm};
 use crate::{ConfigError, CryptoProviderValidationError, Error};
+
+type ValidationCache = Mutex<Option<(CryptoProvider, Result<(), Error>)>>;
+
+static VALIDATION_CACHE: ValidationCache = Mutex::new(None);
 
 fn provider_error(error: CryptoProviderValidationError) -> Error {
     Error::ConfigError(ConfigError::CryptoProvider(error))
@@ -76,7 +82,33 @@ impl CryptoProvider {
     /// - HMAC provider supports required operations
     ///
     /// Returns `Error::ConfigError` if validation fails.
+    ///
+    /// The most recent provider and its result (including errors) are cached
+    /// process-wide. Equivalent providers reuse that result without rerunning
+    /// validation. Component behavior must remain stable for the cached result
+    /// to remain applicable; component state is not compared by provider equality.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a previous validation panicked while holding the cache lock.
     pub fn validate(&self) -> Result<(), Error> {
+        self.validate_with_cache(&VALIDATION_CACHE)
+    }
+
+    fn validate_with_cache(&self, cache: &ValidationCache) -> Result<(), Error> {
+        let mut cached = cache
+            .lock()
+            .expect("crypto provider validation cache poisoned");
+        if let Some((provider, result)) = cached.as_ref() && self == provider {
+            return result.clone();
+        }
+
+        let result = self.validate_uncached();
+        *cached = Some((self.clone(), result.clone()));
+        result
+    }
+
+    fn validate_uncached(&self) -> Result<(), Error> {
         self.validate_cipher_suites()?;
         self.validate_kx_groups()?;
         let validated_hashes = self.validate_hash_providers()?;
@@ -791,5 +823,132 @@ mod tests_rust_crypto {
         assert!(ecdsa_suites.contains(&Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256));
         assert!(ecdsa_suites.contains(&Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384));
         assert!(ecdsa_suites.contains(&Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256));
+    }
+}
+
+#[cfg(all(test, any(feature = "aws-lc-rs", feature = "rust-crypto")))]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::CryptoError;
+    #[cfg(feature = "aws-lc-rs")]
+    use crate::crypto::aws_lc_rs::default_provider;
+    #[cfg(not(feature = "aws-lc-rs"))]
+    use crate::crypto::rust_crypto::default_provider;
+    use crate::crypto::{HashContext, HashProvider, HmacProvider};
+
+    #[derive(Debug)]
+    struct CountingHash {
+        inner: &'static dyn HashProvider,
+        calls: AtomicUsize,
+    }
+
+    #[derive(Debug)]
+    struct FailingHmac(AtomicUsize);
+
+    impl HashProvider for CountingHash {
+        fn create_hash(&self, algorithm: HashAlgorithm) -> Box<dyn HashContext> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.inner.create_hash(algorithm)
+        }
+    }
+
+    impl HmacProvider for FailingHmac {
+        fn hmac(
+            &self,
+            hash: HashAlgorithm,
+            _key: &[u8],
+            _data: &[u8],
+            _out: &mut [u8],
+        ) -> Result<usize, CryptoError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(CryptoError::UnsupportedHmacHash(hash))
+        }
+    }
+
+    #[test]
+    fn provider_equality_compares_ordered_components() {
+        let provider = default_provider();
+        assert_eq!(provider, provider.clone());
+        assert_eq!(provider, default_provider());
+
+        let equivalent = CryptoProvider {
+            kx_groups: Box::leak(provider.kx_groups.to_vec().into_boxed_slice()),
+            cipher_suites: Box::leak(provider.cipher_suites.to_vec().into_boxed_slice()),
+            dtls13_cipher_suites: Box::leak(
+                provider.dtls13_cipher_suites.to_vec().into_boxed_slice(),
+            ),
+            ..provider.clone()
+        };
+        assert_eq!(provider, equivalent);
+
+        let mut different = provider.clone();
+        different.kx_groups = Box::leak(provider.kx_groups.iter().copied().rev().collect());
+        assert_ne!(provider, different);
+        different = provider.clone();
+        different.cipher_suites = Box::leak(provider.cipher_suites.iter().copied().rev().collect());
+        assert_ne!(provider, different);
+        different = provider.clone();
+        different.dtls13_cipher_suites = Box::leak(
+            provider
+                .dtls13_cipher_suites
+                .iter()
+                .copied()
+                .rev()
+                .collect(),
+        );
+        assert_ne!(provider, different);
+        different = provider.clone();
+        different.kx_groups = &provider.kx_groups[..1];
+        assert_ne!(provider, different);
+
+        let first = Box::leak(Box::new(FailingHmac(AtomicUsize::new(0))));
+        let second = Box::leak(Box::new(FailingHmac(AtomicUsize::new(0))));
+        let mut different = provider.clone();
+        different.hmac_provider = first;
+        let mut another = different.clone();
+        another.hmac_provider = second;
+        assert_ne!(different, another);
+    }
+
+    #[test]
+    fn validation_caches_only_the_most_recent_provider_and_result() {
+        let cache = Mutex::new(None);
+        let mut provider = default_provider();
+        let hash = Box::leak(Box::new(CountingHash {
+            inner: provider.hash_provider,
+            calls: AtomicUsize::new(0),
+        }));
+        provider.hash_provider = hash;
+
+        assert_eq!(provider.validate_with_cache(&cache), Ok(()));
+        let calls = hash.calls.load(Ordering::Relaxed);
+        assert!(calls > 0);
+        let equivalent = CryptoProvider {
+            cipher_suites: Box::leak(provider.cipher_suites.to_vec().into_boxed_slice()),
+            ..provider.clone()
+        };
+        assert_eq!(equivalent.validate_with_cache(&cache), Ok(()));
+        assert_eq!(hash.calls.load(Ordering::Relaxed), calls);
+
+        let failing = Box::leak(Box::new(FailingHmac(AtomicUsize::new(0))));
+        let invalid = CryptoProvider {
+            hmac_provider: failing,
+            ..provider.clone()
+        };
+        let error = invalid.validate_with_cache(&cache);
+        assert!(error.is_err());
+        let failed_calls = failing.0.load(Ordering::Relaxed);
+        assert!(failed_calls > 0);
+        let hash_calls = hash.calls.load(Ordering::Relaxed);
+        assert_eq!(invalid.clone().validate_with_cache(&cache), error);
+        assert_eq!(failing.0.load(Ordering::Relaxed), failed_calls);
+        assert_eq!(hash.calls.load(Ordering::Relaxed), hash_calls);
+
+        assert_eq!(provider.validate_with_cache(&cache), Ok(()));
+        assert!(hash.calls.load(Ordering::Relaxed) > hash_calls);
+        assert_eq!(invalid.validate_with_cache(&cache), error);
+        assert!(failing.0.load(Ordering::Relaxed) > failed_calls);
     }
 }

@@ -552,6 +552,10 @@ pub trait SupportedDtls13CipherSuite: CryptoSafe {
 /// provides zero runtime overhead for trait dispatch. This design is inspired by
 /// rustls's CryptoProvider and ensures efficient crypto operations.
 ///
+/// Equality compares component references by pointer identity and component lists
+/// element-by-element in order. Separate implementations of the same algorithms
+/// are not considered equivalent.
+///
 /// # Example
 ///
 /// ```
@@ -696,6 +700,29 @@ impl CryptoProvider {
         provider
     }
 }
+
+fn same_components<T: ?Sized>(left: &[&T], right: &[&T]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| std::ptr::eq(*left, *right))
+}
+
+impl PartialEq for CryptoProvider {
+    fn eq(&self, other: &Self) -> bool {
+        same_components(self.kx_groups, other.kx_groups)
+            && std::ptr::eq(self.signature_verification, other.signature_verification)
+            && std::ptr::eq(self.key_provider, other.key_provider)
+            && std::ptr::eq(self.secure_random, other.secure_random)
+            && std::ptr::eq(self.hash_provider, other.hash_provider)
+            && std::ptr::eq(self.hmac_provider, other.hmac_provider)
+            && same_components(self.cipher_suites, other.cipher_suites)
+            && same_components(self.dtls13_cipher_suites, other.dtls13_cipher_suites)
+    }
+}
+
+impl Eq for CryptoProvider {}
 
 #[cfg(all(test, feature = "rcgen", feature = "_crypto-common"))]
 mod tests {
