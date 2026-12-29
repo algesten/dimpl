@@ -69,15 +69,16 @@ impl AlgorithmPreference {
     pub(crate) fn select<T: Copy + PartialEq>(
         self,
         client: &[T],
-        mut server: impl Iterator<Item = T>,
+        server: impl Iterator<Item = T>,
     ) -> Option<T> {
-        match self {
-            Self::PreferClient => server
-                .filter_map(|ours| client.iter().position(|theirs| *theirs == ours))
-                .min()
-                .map(|index| client[index]),
-            Self::PreferServer => server.find(|ours| client.contains(ours)),
-        }
+        // Client indices in server order.
+        let mut matches =
+            server.filter_map(|ours| client.iter().position(|theirs| *theirs == ours));
+        let index = match self {
+            Self::PreferClient => matches.min(),
+            Self::PreferServer => matches.next(),
+        }?;
+        Some(client[index])
     }
 }
 
@@ -273,6 +274,9 @@ impl Config {
 
     /// Allowed DTLS 1.2 cipher suites, filtered by the config's allow-list.
     ///
+    /// Returns all provider-supported DTLS 1.2 cipher suites when no filter
+    /// is set. When a filter is set via the builder's `dtls12_cipher_suites`
+    /// method, only suites in both the provider and the filter are returned.
     /// Suites follow the explicit builder order, or provider order by default.
     ///
     /// PSK cipher suites are excluded when no [`PskResolver`] is configured,
@@ -286,6 +290,9 @@ impl Config {
 
     /// Allowed DTLS 1.3 cipher suites, filtered by the config's allow-list.
     ///
+    /// Returns all provider DTLS 1.3 cipher suites when no filter is set.
+    /// When a filter is set via the builder's `dtls13_cipher_suites` method,
+    /// only suites in both the provider and the filter are returned.
     /// Suites follow the explicit builder order, or provider order by default.
     pub fn dtls13_cipher_suites(
         &self,
@@ -524,12 +531,10 @@ impl ConfigBuilder {
     /// Restrict which DTLS 1.2 cipher suites are offered and accepted.
     ///
     /// Only cipher suites present in both this list and the provider will
-    /// be used. Order determines preference (first = most preferred).
-    /// Passing an empty slice disables DTLS 1.2 (as long as DTLS 1.3 suites
-    /// remain).
+    /// be used. Passing an empty slice disables DTLS 1.2 (as long as
+    /// DTLS 1.3 suites remain).
     ///
-    /// By default all provider-supported DTLS 1.2 cipher suites are used in
-    /// provider order.
+    /// The first listed suite is preferred. Without a list, provider order applies.
     pub fn dtls12_cipher_suites(mut self, suites: &[Dtls12CipherSuite]) -> Self {
         self.dtls12_cipher_suites = Some(suites.to_vec());
         self
@@ -538,12 +543,10 @@ impl ConfigBuilder {
     /// Restrict which DTLS 1.3 cipher suites are offered and accepted.
     ///
     /// Only cipher suites present in both this list and the provider will
-    /// be used. Order determines preference (first = most preferred).
-    /// Passing an empty slice disables DTLS 1.3 (as long as DTLS 1.2 suites
-    /// remain).
+    /// be used. Passing an empty slice disables DTLS 1.3 (as long as
+    /// DTLS 1.2 suites remain).
     ///
-    /// By default all provider DTLS 1.3 cipher suites are used in provider
-    /// order.
+    /// The first listed suite is preferred. Without a list, provider order applies.
     pub fn dtls13_cipher_suites(mut self, suites: &[Dtls13CipherSuite]) -> Self {
         self.dtls13_cipher_suites = Some(suites.to_vec());
         self
@@ -599,10 +602,7 @@ impl ConfigBuilder {
     /// Applies to the cipher suite, key exchange group and SRTP profile, and to
     /// the hash of the DTLS 1.2 server signature. Clients ignore this setting.
     ///
-    /// The server's own order is set by [`Self::dtls12_cipher_suites`],
-    /// [`Self::dtls13_cipher_suites`], [`Self::kx_groups`] and
-    /// [`Self::srtp_profiles`]. Signatures use the certificate key's native hash
-    /// first.
+    /// The server ranks the certificate key's native hash first.
     ///
     /// A DTLS 1.3 server requests the selected group with a HelloRetryRequest,
     /// costing a round trip, if the client did not send a key share for it.
@@ -691,24 +691,30 @@ impl ConfigBuilder {
         }
 
         // Validate cipher suite filters: at least one version must have suites.
-        // PSK suites need a resolver, so a PSK-only filter without one fails fast.
+        // Drop PSK suites without a resolver so a PSK-only filter fails fast.
         let has_psk = self.psk.is_some();
-        let mut dtls12_cipher_suites: Vec<_> = crypto_provider
-            .supported_cipher_suites()
-            .filter(|cs| has_psk || !cs.suite().is_psk())
-            .collect();
-        restrict_and_order(
-            &mut dtls12_cipher_suites,
-            self.dtls12_cipher_suites.as_deref(),
-            |cs| cs.suite(),
-        );
-        let mut dtls13_cipher_suites = crypto_provider.dtls13_cipher_suites.to_vec();
-        restrict_and_order(
-            &mut dtls13_cipher_suites,
-            self.dtls13_cipher_suites.as_deref(),
-            |cs| cs.suite(),
-        );
-        if dtls12_cipher_suites.is_empty() && dtls13_cipher_suites.is_empty() {
+        let mut dtls12_suites: Vec<_> = {
+            let all = crypto_provider.supported_cipher_suites();
+            match &self.dtls12_cipher_suites {
+                Some(list) => all
+                    .filter(|cs| list.contains(&cs.suite()))
+                    .filter(|cs| has_psk || !cs.suite().is_psk())
+                    .collect(),
+                None => all.filter(|cs| has_psk || !cs.suite().is_psk()).collect(),
+            }
+        };
+        if let Some(list) = &self.dtls12_cipher_suites {
+            dtls12_suites.sort_by_key(|cs| list.iter().position(|s| *s == cs.suite()));
+        }
+        let dtls12_count = dtls12_suites.len();
+
+        let mut dtls13_suites = crypto_provider.dtls13_cipher_suites.to_vec();
+        if let Some(list) = &self.dtls13_cipher_suites {
+            dtls13_suites.retain(|cs| list.contains(&cs.suite()));
+            dtls13_suites.sort_by_key(|cs| list.iter().position(|s| *s == cs.suite()));
+        }
+        let dtls13_count = dtls13_suites.len();
+        if dtls12_count + dtls13_count == 0 {
             return Err(Error::ConfigError(
                 ConfigError::NoCipherSuitesAfterFiltering,
             ));
@@ -719,7 +725,7 @@ impl ConfigBuilder {
         // so a surviving DTLS 1.3 suite is not a fallback: Dtls::new_12_psk only
         // speaks DTLS 1.2, and under AuthMode::Psk every non-PSK suite is rejected
         // by CryptoContext::is_cipher_suite_compatible.
-        if has_psk && !dtls12_cipher_suites.iter().any(|cs| cs.suite().is_psk()) {
+        if has_psk && !dtls12_suites.iter().any(|cs| cs.suite().is_psk()) {
             return Err(Error::ConfigError(
                 ConfigError::PskConfiguredWithoutPskCipherSuite,
             ));
@@ -728,15 +734,16 @@ impl ConfigBuilder {
         // All ECDHE suites, cert or PSK authenticated, require a compatible key
         // exchange group; plain PSK suites don't negotiate one. Every DTLS 1.3
         // suite does.
-        let dtls12_needs_kx = dtls12_cipher_suites.iter().any(|cs| cs.suite().has_ecc());
-        let dtls13_needs_kx = !dtls13_cipher_suites.is_empty();
+        let dtls12_needs_kx = dtls12_suites.iter().any(|cs| cs.suite().has_ecc());
+        let dtls13_needs_kx = dtls13_count > 0;
 
         // Validate kx_groups filter: each enabled version needs compatible groups
         // (plain-PSK-only DTLS 1.2 configs don't need key exchange groups)
         let mut kx_groups: Vec<_> = crypto_provider.supported_kx_groups().collect();
-        restrict_and_order(&mut kx_groups, self.kx_groups.as_deref(), |group| {
-            group.name()
-        });
+        if let Some(names) = &self.kx_groups {
+            kx_groups.retain(|group| names.contains(&group.name()));
+            kx_groups.sort_by_key(|group| names.iter().position(|name| *name == group.name()));
+        }
         let has_dtls12_group = kx_groups.iter().any(|group| group.name().is_supported());
         if dtls12_needs_kx && !has_dtls12_group {
             return Err(Error::ConfigError(
@@ -762,27 +769,14 @@ impl ConfigBuilder {
             crypto_provider,
             rng_seed: self.rng_seed,
             aead_encryption_limit: self.aead_encryption_limit,
-            dtls12_cipher_suites,
-            dtls13_cipher_suites,
+            dtls12_cipher_suites: dtls12_suites,
+            dtls13_cipher_suites: dtls13_suites,
             kx_groups,
             srtp_profiles: self.srtp_profiles,
             algorithm_preference: self.algorithm_preference,
             psk: self.psk,
         })
     }
-}
-
-/// Keep only the items named in `names`, in that order. `None` leaves `items` as is.
-fn restrict_and_order<T, N: PartialEq>(
-    items: &mut Vec<T>,
-    names: Option<&[N]>,
-    name_of: impl Fn(&T) -> N,
-) {
-    let Some(names) = names else {
-        return;
-    };
-    items.retain(|item| names.contains(&name_of(item)));
-    items.sort_by_key(|item| names.iter().position(|name| *name == name_of(item)));
 }
 
 impl Default for Config {

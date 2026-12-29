@@ -543,7 +543,9 @@ impl State {
         let client_random = client_hello.random;
         server.client_session_id = Some(client_hello.legacy_session_id);
 
-        let group = select_key_exchange_group(server.engine.config(), client_groups);
+        // Select from supported_groups even if the preferred share needs a retry.
+        let our_groups = config.kx_groups().map(|group| group.name());
+        let group = preference.select(client_groups, our_groups);
         let matching_entry = group.and_then(|g| key_shares.iter().find(|entry| entry.group == g));
         let retry_group = group.filter(|_| matching_entry.is_none());
 
@@ -622,9 +624,9 @@ impl State {
         // both sides support.
         if let Some(profiles) = client_srtp_profiles {
             let ours = server.engine.config().effective_srtp_profiles();
-            server.negotiated_srtp_profile = preference
-                .select(profiles, ours.iter().map(|&profile| profile.into()))
-                .map(SrtpProfile::from);
+            let server_profiles = ours.iter().map(|&profile| profile.into());
+            let selected = preference.select(profiles, server_profiles);
+            server.negotiated_srtp_profile = selected.map(SrtpProfile::from);
         }
 
         // Store selected group and public key range for ServerHello
@@ -1171,13 +1173,6 @@ impl State {
 // =========================================================================
 // Helper Functions
 // =========================================================================
-
-fn select_key_exchange_group(config: &Config, client_groups: &[NamedGroup]) -> Option<NamedGroup> {
-    // Only supported_groups counts. key_share may omit the client's most preferred groups,
-    // which we then request with an HRR, and must not add others (RFC 8446 section 4.2.8).
-    let groups = config.kx_groups().map(|group| group.name());
-    config.algorithm_preference().select(client_groups, groups)
-}
 
 /// Validate any supplied cookie, or return the cookie to send in a required retry.
 fn validate_or_request_cookie(

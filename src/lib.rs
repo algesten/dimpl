@@ -484,17 +484,15 @@ fn client_hello_wants_psk(packet: &[u8], config: &Config) -> bool {
         return false;
     }
 
-    let offered: Vec<_> = body[pos..pos + suites_len]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|chunk| Dtls12CipherSuite::from_u16(u16::from_be_bytes(*chunk)))
-        .collect();
-    let allowed = config.dtls12_cipher_suites().map(|cs| cs.suite());
-    config
-        .algorithm_preference()
-        .select(&offered, allowed)
-        .is_some_and(|suite| suite.is_psk())
+    let (offered, _) = body[pos..pos + suites_len].as_chunks::<2>();
+    let allowed = config
+        .dtls12_cipher_suites()
+        .map(|cs| cs.suite().as_u16().to_be_bytes());
+    let Some(selected) = config.algorithm_preference().select(offered, allowed) else {
+        return false;
+    };
+    let suite = Dtls12CipherSuite::from_u16(u16::from_be_bytes(selected));
+    suite.is_psk()
 }
 
 impl Dtls {

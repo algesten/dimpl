@@ -433,16 +433,13 @@ impl State {
         // Only consider allowed suites that work with our key and have a usable group.
         let config = server.engine.config();
         let preference = config.algorithm_preference();
-        let usable_suites = config
-            .dtls12_cipher_suites()
-            .map(|cs| cs.suite())
-            .filter(|s| {
-                server
-                    .engine
-                    .crypto_context()
-                    .is_cipher_suite_compatible(*s)
-            })
-            .filter(|s| !s.has_ecc() || has_common_group);
+        let crypto = server.engine.crypto_context();
+        let allowed = config.dtls12_cipher_suites().map(|cs| cs.suite());
+        let usable_suites = allowed.filter(|suite| {
+            let is_compatible = crypto.is_cipher_suite_compatible(*suite);
+            let has_usable_kx = !suite.has_ecc() || has_common_group;
+            is_compatible && has_usable_kx
+        });
         let selected = preference.select(&ch.cipher_suites, usable_suites);
 
         let Some(cs) = selected else {
@@ -475,9 +472,9 @@ impl State {
 
         if let Some(profiles) = client_srtp_profiles {
             let ours = server.engine.config().effective_srtp_profiles();
-            server.negotiated_srtp_profile = preference
-                .select(profiles, ours.iter().map(|&profile| profile.into()))
-                .map(SrtpProfile::from);
+            let server_profiles = ours.iter().map(|&profile| profile.into());
+            let selected = preference.select(profiles, server_profiles);
+            server.negotiated_srtp_profile = selected.map(SrtpProfile::from);
             if let Some(profile) = server.negotiated_srtp_profile {
                 debug!("Negotiated SRTP profile: {:?}", profile);
             }
@@ -1453,16 +1450,18 @@ fn select_ske_signature_algorithm(
         _ => [HashAlgorithm::SHA256, HashAlgorithm::SHA384],
     };
 
-    // Only consider hash algorithms the backend can actually sign with
-    let ours = hash_pref
-        .into_iter()
-        .filter(|hash| supported_hashes.contains(hash))
-        .map(|hash| SignatureAndHashAlgorithm::new(hash, our_sig));
+    if let Some(list) = client_algs {
+        let hashes = hash_pref
+            .into_iter()
+            .filter(|h| supported_hashes.contains(h));
+        let ours = hashes.map(|h| SignatureAndHashAlgorithm::new(h, our_sig));
+        if let Some(chosen) = preference.select(list, ours) {
+            return chosen;
+        }
+    }
 
     // Fallback: use the key's native hash
-    client_algs
-        .and_then(|list| preference.select(list, ours))
-        .unwrap_or_else(|| SignatureAndHashAlgorithm::new(our_hash, our_sig))
+    SignatureAndHashAlgorithm::new(our_hash, our_sig)
 }
 
 fn select_certificate_request_sig_algs(
