@@ -56,7 +56,8 @@ Four constructors control which DTLS version is used:
 - **Algorithm preference**: Servers select the first cipher suite, key exchange
   group and SRTP profile in their own order that the client offers. Set
   `ConfigBuilder::algorithm_preference` to `AlgorithmPreference::PreferClient`
-  to follow the client's order instead.
+  to follow the client's order instead. `ConfigBuilder` can set the order of
+  each list; suites and groups otherwise follow the crypto provider.
 - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384
 - **DTLS‑SRTP**: Exports keying material for `SRTP_AEAD_AES_256_GCM`,
   `SRTP_AEAD_AES_128_GCM`, and `SRTP_AES128_CM_SHA1_80` ([RFC 5764], [RFC 7714]).

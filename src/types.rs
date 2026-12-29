@@ -762,7 +762,7 @@ impl Dtls13CipherSuite {
 
     /// Supported DTLS 1.3 cipher suites.
     ///
-    /// The order is not significant: preference follows the crypto provider.
+    /// The order is not significant: preference follows the configuration.
     pub const fn supported() -> &'static [Dtls13CipherSuite] {
         &[
             Dtls13CipherSuite::AES_128_GCM_SHA256,

@@ -160,7 +160,7 @@ impl Dtls12CipherSuite {
 
     /// All supported cipher suites.
     ///
-    /// The order is not significant: preference follows the crypto provider.
+    /// The order is not significant: preference follows the configuration.
     pub const fn all() -> &'static [Dtls12CipherSuite] {
         &[
             Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384,
@@ -228,7 +228,7 @@ impl Dtls12CipherSuite {
 
     /// Supported DTLS 1.2 cipher suites.
     ///
-    /// The order is not significant: preference follows the crypto provider.
+    /// The order is not significant: preference follows the configuration.
     pub const fn supported() -> &'static [Dtls12CipherSuite] {
         Self::all()
     }

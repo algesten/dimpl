@@ -93,19 +93,21 @@ fn dtls13_server_ignores_a_key_share_for_an_unlisted_group() {
 
 /// Offers cipher suites in the reverse of the provider's order.
 fn client_config() -> Arc<Config> {
-    let mut provider = Config::default().crypto_provider().clone();
-    provider.cipher_suites = Box::leak(provider.cipher_suites.iter().copied().rev().collect());
-    provider.dtls13_cipher_suites = Box::leak(
-        provider
-            .dtls13_cipher_suites
-            .iter()
-            .copied()
-            .rev()
-            .collect(),
-    );
+    let default = Config::default();
+    let mut suites12: Vec<_> = default
+        .dtls12_cipher_suites()
+        .map(|cs| cs.suite())
+        .collect();
+    let mut suites13: Vec<_> = default
+        .dtls13_cipher_suites()
+        .map(|cs| cs.suite())
+        .collect();
+    suites12.reverse();
+    suites13.reverse();
     Arc::new(
         Config::builder()
-            .with_crypto_provider(provider)
+            .dtls12_cipher_suites(&suites12)
+            .dtls13_cipher_suites(&suites13)
             .kx_groups(&CLIENT_GROUPS)
             .build()
             .expect("client config"),
