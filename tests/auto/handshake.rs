@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{Dtls, Error, Output, SrtpProfile};
+use dimpl::{AlgorithmPreference, Config, Dtls, Error, Output, SrtpProfile};
 
 use crate::common::*;
 use crate::shared::{Constructor, SRTP_PROFILE_CASES, handshake_with_srtp};
@@ -18,6 +18,34 @@ const SRTP_MODES: [(&str, Constructor, Constructor); 5] = [
     ("1.3 to auto", Dtls::new_13, Dtls::new_auto),
     ("auto", Dtls::new_auto, Dtls::new_auto),
 ];
+
+#[test]
+fn auto_prefers_client_order_when_requested() {
+    use SrtpProfile::{AEAD_AES_128_GCM, AEAD_AES_256_GCM};
+    let client = Config::builder()
+        .srtp_profiles(&[AEAD_AES_128_GCM, AEAD_AES_256_GCM])
+        .build()
+        .expect("client");
+    let server = Config::builder()
+        .srtp_profiles(&[AEAD_AES_256_GCM, AEAD_AES_128_GCM])
+        .algorithm_preference(AlgorithmPreference::PreferClient)
+        .build()
+        .expect("server");
+    let (client, server) = (Arc::new(client), Arc::new(server));
+    for (name, client_new, server_new) in SRTP_MODES {
+        let (out, _) = crate::shared::handshake_with_configs(
+            client_new,
+            server_new,
+            client.clone(),
+            server.clone(),
+        );
+        assert_eq!(
+            out.keying_material.expect("SRTP").1,
+            AEAD_AES_128_GCM,
+            "{name}"
+        );
+    }
+}
 
 #[test]
 fn auto_configured_srtp_server_order_and_allowlist() {

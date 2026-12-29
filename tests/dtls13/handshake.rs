@@ -241,18 +241,21 @@ mod pqc {
     ) {
         let now = Instant::now();
         let cert = || generate_self_signed_certificate().expect("certificate");
-        let make_config = |provider: &CryptoProvider| {
+        let make_config = |provider: &CryptoProvider, groups: [NamedGroup; 2]| {
             Arc::new(
                 Config::builder()
                     .with_crypto_provider(provider.clone())
-                    .kx_groups(&[NamedGroup::X25519, NamedGroup::X25519MLKEM768])
+                    .kx_groups(&groups)
                     .use_server_cookie(cookie)
                     .build()
                     .expect("hybrid config"),
             )
         };
-        let mut client = new_client(make_config(client_provider), cert(), now);
-        let mut server = new_server(make_config(server_provider), cert(), now);
+        let (classical, hybrid) = (NamedGroup::X25519, NamedGroup::X25519MLKEM768);
+        let client_config = make_config(client_provider, [classical, hybrid]);
+        let server_config = make_config(server_provider, [hybrid, classical]);
+        let mut client = new_client(client_config, cert(), now);
+        let mut server = new_server(server_config, cert(), now);
         client.set_active(true);
         server.handle_timeout(now).expect("start server");
         assert!(drain_outputs(&mut server).packets.is_empty());

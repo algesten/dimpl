@@ -530,12 +530,11 @@ impl State {
             .into());
         }
 
-        // Select cipher suite: first from client's list that is in our provider
-        let selected_cipher_suite = client_hello
-            .cipher_suites
-            .iter()
-            .find(|cs| server.engine.is_cipher_suite_allowed(**cs))
-            .copied()
+        let config = server.engine.config();
+        let preference = config.algorithm_preference();
+        let our_suites = config.dtls13_cipher_suites().map(|cs| cs.suite());
+        let selected_cipher_suite = preference
+            .select(client_hello.cipher_suites.iter().copied(), our_suites)
             .ok_or(Error::SecurityError(
                 crate::SecurityError::NoCommonCipherSuite,
             ))?;
@@ -544,7 +543,7 @@ impl State {
         let client_random = client_hello.random;
         server.client_session_id = Some(client_hello.legacy_session_id);
 
-        let group = select_key_exchange_group(server.engine.config(), client_groups, key_shares);
+        let group = select_key_exchange_group(server.engine.config(), client_groups);
         let matching_entry = group.and_then(|g| key_shares.iter().find(|entry| entry.group == g));
         let retry_group = group.filter(|_| matching_entry.is_none());
 
@@ -619,16 +618,16 @@ impl State {
 
         server.shared_secret = Some(shared_secret);
 
-        // Select SRTP profile: first from server list that the client supports.
         // Per RFC 5764 Section 4.1.1, the server MUST select a profile that
         // both sides support.
         if let Some(profiles) = client_srtp_profiles {
-            for &profile in server.engine.config().effective_srtp_profiles() {
-                if profiles.iter().any(|id| profile == (*id).into()) {
-                    server.negotiated_srtp_profile = Some(profile);
-                    break;
-                }
-            }
+            let ours = server.engine.config().effective_srtp_profiles();
+            server.negotiated_srtp_profile = preference
+                .select(
+                    profiles.iter().copied(),
+                    ours.iter().map(|&profile| profile.into()),
+                )
+                .map(SrtpProfile::from);
         }
 
         // Store selected group and public key range for ServerHello
@@ -1176,25 +1175,13 @@ impl State {
 // Helper Functions
 // =========================================================================
 
-fn select_key_exchange_group(
-    config: &Config,
-    client_groups: &[NamedGroup],
-    key_shares: &[KeyShareEntry],
-) -> Option<NamedGroup> {
-    let groups = || config.kx_groups().map(|group| group.name());
-    let hybrid = NamedGroup::X25519MLKEM768;
-    if client_groups.contains(&hybrid) && groups().any(|group| group == hybrid) {
-        return Some(hybrid);
-    }
-
-    // Prefer a usable classical share in client order before requesting another group.
-    for entry in key_shares {
-        let group = entry.group;
-        if group.is_supported() && groups().any(|ours| ours == group) {
-            return Some(group);
-        }
-    }
-    groups().find(|group| group.is_supported() && client_groups.contains(group))
+fn select_key_exchange_group(config: &Config, client_groups: &[NamedGroup]) -> Option<NamedGroup> {
+    // Only supported_groups counts. key_share may omit the client's most preferred groups,
+    // which we then request with an HRR, and must not add others (RFC 8446 section 4.2.8).
+    let groups = config.kx_groups().map(|group| group.name());
+    config
+        .algorithm_preference()
+        .select(client_groups.iter().copied(), groups)
 }
 
 /// Validate any supplied cookie, or return the cookie to send in a required retry.

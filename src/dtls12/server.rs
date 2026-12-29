@@ -28,7 +28,7 @@ use crate::dtls12::context::AuthMode;
 use crate::dtls12::engine::Engine;
 use crate::dtls12::message::PskParams;
 use crate::dtls12::message::SignatureAndHashAlgorithm;
-use crate::dtls12::message::{Body, CertificateRequest, CertificateTypeVec, Dtls12CipherSuite};
+use crate::dtls12::message::{Body, CertificateRequest, CertificateTypeVec};
 use crate::dtls12::message::{ClientCertificateType, CompressionMethod, ContentType};
 use crate::dtls12::message::{Cookie, CurveType, DistinguishedName, ExchangeKeys, ExtensionType};
 use crate::dtls12::message::{HashAlgorithm, HelloVerifyRequest, KeyExchangeAlgorithm};
@@ -36,7 +36,7 @@ use crate::dtls12::message::{MessageType, NamedGroup, NamedGroupVec, ProtocolVer
 use crate::dtls12::message::{ServerHello, SessionId, SignatureAlgorithm};
 use crate::dtls12::message::{SignatureAndHashAlgorithmVec, SrtpProfileId};
 use crate::timer::Timeout;
-use crate::{Config, Error, InternalError, Output, SeededRng};
+use crate::{AlgorithmPreference, Config, Error, InternalError, Output, SeededRng};
 
 /// Length of the random dummy PSK used when identity resolution fails.
 /// Fixed so handshake timing does not leak the failure, and long enough
@@ -430,21 +430,20 @@ impl State {
         let has_common_group =
             negotiate_named_group(server.engine.config(), ch.supported_groups()).is_ok();
 
-        // Client offered suites; we pick per client order intersecting allowed and server key compatibility
-        let mut selected: Option<Dtls12CipherSuite> = None;
-        for s in ch.cipher_suites.iter() {
-            let is_allowed = server.engine.is_cipher_suite_allowed(*s);
-            let is_compatible = server
-                .engine
-                .crypto_context()
-                .is_cipher_suite_compatible(*s);
-            let needs_group = s.has_ecc();
-            let has_usable_kx = !needs_group || has_common_group;
-            if is_allowed && is_compatible && has_usable_kx {
-                selected = Some(*s);
-                break;
-            }
-        }
+        // Only consider allowed suites that work with our key and have a usable group.
+        let config = server.engine.config();
+        let preference = config.algorithm_preference();
+        let usable_suites = config
+            .dtls12_cipher_suites()
+            .map(|cs| cs.suite())
+            .filter(|s| {
+                server
+                    .engine
+                    .crypto_context()
+                    .is_cipher_suite_compatible(*s)
+            })
+            .filter(|s| !s.has_ecc() || has_common_group);
+        let selected = preference.select(ch.cipher_suites.iter().copied(), usable_suites);
 
         let Some(cs) = selected else {
             return Err((Error::SecurityError(
@@ -474,16 +473,14 @@ impl State {
             .into());
         }
 
-        // Select a shared SRTP profile in the server's configured or default order.
         if let Some(profiles) = client_srtp_profiles {
-            let mut selected_profile: Option<SrtpProfile> = None;
-            for &preferred in server.engine.config().effective_srtp_profiles() {
-                if profiles.iter().any(|pid| preferred == (*pid).into()) {
-                    selected_profile = Some(preferred);
-                    break;
-                }
-            }
-            server.negotiated_srtp_profile = selected_profile;
+            let ours = server.engine.config().effective_srtp_profiles();
+            server.negotiated_srtp_profile = preference
+                .select(
+                    profiles.iter().copied(),
+                    ours.iter().map(|&profile| profile.into()),
+                )
+                .map(SrtpProfile::from);
             if let Some(profile) = server.negotiated_srtp_profile {
                 debug!("Negotiated SRTP profile: {:?}", profile);
             }
@@ -570,16 +567,16 @@ impl State {
         // Select ECDHE group from the intersection of:
         // - client offers, and
         // - server-allowed DTLS 1.2 groups (provider + config filter)
-        // Preference follows Config::kx_groups() order.
+        // Preference follows Config::algorithm_preference().
         let selected_named_group = negotiate_named_group(
             server.engine.config(),
             server.client_supported_groups.as_ref(),
         )?;
 
-        // Select signature/hash for SKE by intersecting client's list
-        // with our key type, preferring the key's native hash algorithm.
+        // Select signature/hash for SKE by intersecting client's list with our key type.
         // unwrap: ServerKeyExchange signature only needed for certificate-based suites
         let selected_signature = select_ske_signature_algorithm(
+            server.engine.config().algorithm_preference(),
             server.client_signature_algorithms.as_ref(),
             server
                 .engine
@@ -1271,7 +1268,8 @@ fn negotiate_named_group(
         .kx_groups()
         .filter(|g| g.name().is_supported())
         .map(|g| g.name());
-    select_named_group(client_groups, server_groups).ok_or_else(|| {
+    let preference = config.algorithm_preference();
+    select_named_group(preference, client_groups, server_groups).ok_or_else(|| {
         if client_groups.is_some() {
             Error::SecurityError(crate::SecurityError::NoCommonKeyExchangeGroup)
         } else {
@@ -1281,13 +1279,13 @@ fn negotiate_named_group(
 }
 
 fn select_named_group(
+    preference: AlgorithmPreference,
     client_groups: Option<&NamedGroupVec>,
     mut server_groups: impl Iterator<Item = NamedGroup>,
 ) -> Option<NamedGroup> {
     if let Some(groups) = client_groups {
-        // Server preference order from Config::kx_groups(). None means the client
-        // advertised supported_groups, but there is no overlap.
-        return server_groups.find(|sg| groups.iter().any(|g| g == sg));
+        // None means the client advertised supported_groups, but there is no overlap.
+        return preference.select(groups.iter().copied(), server_groups);
     }
 
     // Fallback only when client did not advertise supported_groups:
@@ -1446,34 +1444,28 @@ fn handshake_serialize_certificate_request(
 }
 
 fn select_ske_signature_algorithm(
+    preference: AlgorithmPreference,
     client_algs: Option<&SignatureAndHashAlgorithmVec>,
     our_sig: SignatureAlgorithm,
     our_hash: HashAlgorithm,
     supported_hashes: &[HashAlgorithm],
 ) -> SignatureAndHashAlgorithm {
-    // Prefer the key's native hash first, then fall back to the other
+    // Our order: the key's native hash first, then the other
     let hash_pref = match our_hash {
         HashAlgorithm::SHA384 => [HashAlgorithm::SHA384, HashAlgorithm::SHA256],
         _ => [HashAlgorithm::SHA256, HashAlgorithm::SHA384],
     };
 
-    if let Some(list) = client_algs {
-        for h in hash_pref.iter() {
-            // Only consider hash algorithms the backend can actually sign with
-            if !supported_hashes.contains(h) {
-                continue;
-            }
-            if let Some(chosen) = list
-                .iter()
-                .find(|alg| alg.signature == our_sig && alg.hash == *h)
-            {
-                return *chosen;
-            }
-        }
-    }
+    // Only consider hash algorithms the backend can actually sign with
+    let ours = hash_pref
+        .into_iter()
+        .filter(|hash| supported_hashes.contains(hash))
+        .map(|hash| SignatureAndHashAlgorithm::new(hash, our_sig));
 
     // Fallback: use the key's native hash
-    SignatureAndHashAlgorithm::new(our_hash, our_sig)
+    client_algs
+        .and_then(|list| preference.select(list.iter().copied(), ours))
+        .unwrap_or_else(|| SignatureAndHashAlgorithm::new(our_hash, our_sig))
 }
 
 fn select_certificate_request_sig_algs(
@@ -1535,7 +1527,7 @@ mod tests {
     }
 
     #[test]
-    fn select_named_group_prefers_x25519_when_available() {
+    fn select_named_group_follows_the_preference() {
         let client = named_group_vec(&[
             NamedGroup::Secp256r1,
             NamedGroup::X25519,
@@ -1543,9 +1535,13 @@ mod tests {
         ]);
         let provider = [NamedGroup::X25519, NamedGroup::Secp256r1];
 
-        let selected = select_named_group(Some(&client), provider.into_iter());
-
-        assert_eq!(selected, Some(NamedGroup::X25519));
+        for (preference, expected) in [
+            (AlgorithmPreference::PreferClient, NamedGroup::Secp256r1),
+            (AlgorithmPreference::PreferServer, NamedGroup::X25519),
+        ] {
+            let selected = select_named_group(preference, Some(&client), provider.into_iter());
+            assert_eq!(selected, Some(expected), "{preference:?}");
+        }
     }
 
     #[test]
@@ -1569,7 +1565,8 @@ mod tests {
         let client = named_group_vec(&[NamedGroup::X25519, NamedGroup::Secp256r1]);
         let provider = [NamedGroup::Secp256r1];
 
-        let selected = select_named_group(Some(&client), provider.into_iter());
+        let preference = AlgorithmPreference::default();
+        let selected = select_named_group(preference, Some(&client), provider.into_iter());
 
         assert_eq!(selected, Some(NamedGroup::Secp256r1));
     }
@@ -1578,7 +1575,8 @@ mod tests {
     fn select_named_group_falls_back_to_provider_when_client_missing() {
         let provider = [NamedGroup::Secp384r1];
 
-        let selected = select_named_group(None, provider.into_iter());
+        let preference = AlgorithmPreference::default();
+        let selected = select_named_group(preference, None, provider.into_iter());
 
         assert_eq!(selected, Some(NamedGroup::Secp384r1));
     }
@@ -1588,9 +1586,44 @@ mod tests {
         let client = named_group_vec(&[NamedGroup::X25519]);
         let provider = [NamedGroup::Secp256r1];
 
-        let selected = select_named_group(Some(&client), provider.into_iter());
+        let preference = AlgorithmPreference::default();
+        let selected = select_named_group(preference, Some(&client), provider.into_iter());
 
         assert_eq!(selected, None);
+    }
+
+    #[test]
+    fn server_signature_hash_follows_the_preference() {
+        const SHA256: HashAlgorithm = HashAlgorithm::SHA256;
+        const SHA384: HashAlgorithm = HashAlgorithm::SHA384;
+
+        let ecdsa = |hash| SignatureAndHashAlgorithm::new(hash, SignatureAlgorithm::ECDSA);
+        let client: SignatureAndHashAlgorithmVec =
+            [ecdsa(SHA384), ecdsa(SHA256)].into_iter().collect();
+        let select = |preference, supported: &[HashAlgorithm]| {
+            select_ske_signature_algorithm(
+                preference,
+                Some(&client),
+                SignatureAlgorithm::ECDSA,
+                SHA256,
+                supported,
+            )
+        };
+
+        let both = [SHA256, SHA384];
+        assert_eq!(
+            select(AlgorithmPreference::PreferClient, &both),
+            ecdsa(SHA384)
+        );
+        assert_eq!(
+            select(AlgorithmPreference::PreferServer, &both),
+            ecdsa(SHA256)
+        );
+        // A key that only signs with its native hash limits either preference.
+        assert_eq!(
+            select(AlgorithmPreference::PreferClient, &[SHA256]),
+            ecdsa(SHA256)
+        );
     }
 
     #[test]

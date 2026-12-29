@@ -39,11 +39,25 @@ pub fn handshake_with_srtp(
     server_profiles: Option<&[SrtpProfile]>,
     cookie: bool,
 ) -> (DrainedOutputs, DrainedOutputs) {
+    handshake_with_configs(
+        client_new,
+        server_new,
+        config(client_profiles, cookie),
+        config(server_profiles, cookie),
+    )
+}
+
+pub fn handshake_with_configs(
+    client_new: Constructor,
+    server_new: Constructor,
+    client_config: Arc<Config>,
+    server_config: Arc<Config>,
+) -> (DrainedOutputs, DrainedOutputs) {
     let mut now = Instant::now();
     let client_cert = generate_self_signed_certificate().expect("client certificate");
     let server_cert = generate_self_signed_certificate().expect("server certificate");
-    let mut client = client_new(config(client_profiles, cookie), client_cert, now);
-    let mut server = server_new(config(server_profiles, cookie), server_cert, now);
+    let mut client = client_new(client_config, client_cert, now);
+    let mut server = server_new(server_config, server_cert, now);
     client.set_active(true);
     server.set_active(false);
     let mut client_state = DrainedOutputs::default();

@@ -52,6 +52,38 @@ pub enum Psk {
     },
 }
 
+/// Whose preference order a server follows when it selects from a client's offer.
+///
+/// Either way, only algorithms that both sides support are selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlgorithmPreference {
+    /// Select the first algorithm in the client's order that the server supports.
+    PreferClient,
+    /// Select the first algorithm in the server's order that the client offered.
+    #[default]
+    PreferServer,
+}
+
+impl AlgorithmPreference {
+    /// Select a mutually supported algorithm, or `None` if there is no overlap.
+    pub(crate) fn select<T: PartialEq>(
+        self,
+        client: impl Iterator<Item = T> + Clone,
+        server: impl Iterator<Item = T>,
+    ) -> Option<T> {
+        // Matches arrive in server order, paired with their client rank.
+        let mut matches = server.filter_map(|ours| {
+            let rank = client.clone().position(|theirs| theirs == ours)?;
+            Some((rank, ours))
+        });
+        match self {
+            Self::PreferServer => matches.next(),
+            Self::PreferClient => matches.min_by_key(|(rank, _)| *rank),
+        }
+        .map(|(_, algorithm)| algorithm)
+    }
+}
+
 #[cfg(all(test, feature = "aws-lc-rs"))]
 use crate::crypto::aws_lc_rs;
 
@@ -79,6 +111,7 @@ pub struct Config {
     dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
     kx_groups: Vec<&'static dyn SupportedKxGroup>,
     srtp_profiles: Option<Vec<SrtpProfile>>,
+    algorithm_preference: AlgorithmPreference,
     psk: Option<Psk>,
 }
 
@@ -102,6 +135,7 @@ impl Config {
             dtls13_cipher_suites: None,
             kx_groups: None,
             srtp_profiles: None,
+            algorithm_preference: AlgorithmPreference::default(),
             psk: None,
         }
     }
@@ -242,9 +276,7 @@ impl Config {
 
     /// Allowed DTLS 1.2 cipher suites, filtered by the config's allow-list.
     ///
-    /// Returns all provider-supported DTLS 1.2 cipher suites when no filter
-    /// is set. When a filter is set via the builder's `dtls12_cipher_suites`
-    /// method, only suites in both the provider and the filter are returned.
+    /// Suites follow the explicit builder order, or provider order by default.
     ///
     /// PSK cipher suites are excluded when no [`PskResolver`] is configured,
     /// preventing a certificate-mode endpoint from negotiating a PSK suite
@@ -252,34 +284,25 @@ impl Config {
     pub fn dtls12_cipher_suites(
         &self,
     ) -> impl Iterator<Item = &'static dyn SupportedDtls12CipherSuite> + '_ {
-        let filter = self.dtls12_cipher_suites.as_ref();
-        let has_psk = self.psk.is_some();
-        self.crypto_provider
-            .supported_cipher_suites()
-            .filter(move |cs| match filter {
-                Some(list) => list.contains(&cs.suite()),
-                None => true,
-            })
-            .filter(move |cs| has_psk || !cs.suite().is_psk())
+        ordered_suites(
+            self.crypto_provider.cipher_suites,
+            self.dtls12_cipher_suites.as_deref(),
+            |cs| cs.suite(),
+        )
+        .filter(|cs| cs.suite().is_supported() && (self.psk.is_some() || !cs.suite().is_psk()))
     }
 
     /// Allowed DTLS 1.3 cipher suites, filtered by the config's allow-list.
     ///
-    /// Returns all provider DTLS 1.3 cipher suites when no filter is set.
-    /// When a filter is set via the builder's `dtls13_cipher_suites` method,
-    /// only suites in both the provider and the filter are returned.
+    /// Suites follow the explicit builder order, or provider order by default.
     pub fn dtls13_cipher_suites(
         &self,
     ) -> impl Iterator<Item = &'static dyn SupportedDtls13CipherSuite> + '_ {
-        let filter = self.dtls13_cipher_suites.as_ref();
-        self.crypto_provider
-            .dtls13_cipher_suites
-            .iter()
-            .copied()
-            .filter(move |cs| match filter {
-                Some(list) => list.contains(&cs.suite()),
-                None => true,
-            })
+        ordered_suites(
+            self.crypto_provider.dtls13_cipher_suites,
+            self.dtls13_cipher_suites.as_deref(),
+            |cs| cs.suite(),
+        )
     }
 
     /// Explicitly configured SRTP profiles, in the supplied order.
@@ -288,6 +311,14 @@ impl Config {
     /// DTLS-SRTP is disabled.
     pub fn srtp_profiles(&self) -> Option<&[SrtpProfile]> {
         self.srtp_profiles.as_deref()
+    }
+
+    /// Whose preference order a server follows when selecting algorithms.
+    ///
+    /// Defaults to [`AlgorithmPreference::PreferServer`].
+    #[inline(always)]
+    pub fn algorithm_preference(&self) -> AlgorithmPreference {
+        self.algorithm_preference
     }
 
     pub(crate) fn effective_srtp_profiles(&self) -> &[SrtpProfile] {
@@ -348,6 +379,7 @@ pub struct ConfigBuilder {
     dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
     kx_groups: Option<Vec<NamedGroup>>,
     srtp_profiles: Option<Vec<SrtpProfile>>,
+    algorithm_preference: AlgorithmPreference,
     psk: Option<Psk>,
 }
 
@@ -504,10 +536,12 @@ impl ConfigBuilder {
     /// Restrict which DTLS 1.2 cipher suites are offered and accepted.
     ///
     /// Only cipher suites present in both this list and the provider will
-    /// be used. Passing an empty slice disables DTLS 1.2 (as long as
-    /// DTLS 1.3 suites remain).
+    /// be used. Order determines preference (first = most preferred).
+    /// Passing an empty slice disables DTLS 1.2 (as long as DTLS 1.3 suites
+    /// remain).
     ///
-    /// By default all provider-supported DTLS 1.2 cipher suites are used.
+    /// By default all provider-supported DTLS 1.2 cipher suites are used in
+    /// provider order.
     pub fn dtls12_cipher_suites(mut self, suites: &[Dtls12CipherSuite]) -> Self {
         self.dtls12_cipher_suites = Some(suites.to_vec());
         self
@@ -516,10 +550,12 @@ impl ConfigBuilder {
     /// Restrict which DTLS 1.3 cipher suites are offered and accepted.
     ///
     /// Only cipher suites present in both this list and the provider will
-    /// be used. Passing an empty slice disables DTLS 1.3 (as long as
-    /// DTLS 1.2 suites remain).
+    /// be used. Order determines preference (first = most preferred).
+    /// Passing an empty slice disables DTLS 1.3 (as long as DTLS 1.2 suites
+    /// remain).
     ///
-    /// By default all provider DTLS 1.3 cipher suites are used.
+    /// By default all provider DTLS 1.3 cipher suites are used in provider
+    /// order.
     pub fn dtls13_cipher_suites(mut self, suites: &[Dtls13CipherSuite]) -> Self {
         self.dtls13_cipher_suites = Some(suites.to_vec());
         self
@@ -527,8 +563,8 @@ impl ConfigBuilder {
 
     /// Replace the default SRTP profile list with the supplied list and order.
     ///
-    /// Clients advertise this order; servers select their first shared profile
-    /// in this order for both DTLS 1.2 and 1.3.
+    /// Clients advertise this order. Servers select their first shared profile in
+    /// this order, unless set to [`AlgorithmPreference::PreferClient`].
     /// An empty list disables DTLS-SRTP.
     /// The list must contain no duplicates; otherwise
     /// [`Self::build`] returns [`ConfigError::InvalidSrtpProfiles`].
@@ -563,13 +599,29 @@ impl ConfigBuilder {
     /// Explicit DTLS 1.3 clients send a share for the first group, fragmenting
     /// the ClientHello as needed. Auto clients start with a classical share
     /// and advertise the hybrid group for a HelloRetryRequest.
-    /// DTLS 1.2 servers select their first mutually supported classical group.
-    /// DTLS 1.3 servers first select their most preferred mutually supported
-    /// post-quantum group and request its share if needed. If none is shared,
-    /// they accept the first usable classical share in client order, or request
-    /// their first mutually supported classical group when no share is usable.
+    /// Servers select their first shared group in this order, unless set to
+    /// [`AlgorithmPreference::PreferClient`].
     pub fn kx_groups(mut self, groups: &[NamedGroup]) -> Self {
         self.kx_groups = Some(groups.to_vec());
+        self
+    }
+
+    /// Set whose preference order a server follows when selecting algorithms.
+    ///
+    /// Applies to the cipher suite, key exchange group and SRTP profile, and to
+    /// the hash of the DTLS 1.2 server signature. Clients ignore this setting.
+    ///
+    /// The server's own order is set by [`Self::dtls12_cipher_suites`],
+    /// [`Self::dtls13_cipher_suites`], [`Self::kx_groups`] and
+    /// [`Self::srtp_profiles`]. Signatures use the certificate key's native hash
+    /// first.
+    ///
+    /// A DTLS 1.3 server requests the selected group with a HelloRetryRequest,
+    /// costing a round trip, if the client did not send a key share for it.
+    ///
+    /// Defaults to [`AlgorithmPreference::PreferServer`].
+    pub fn algorithm_preference(mut self, preference: AlgorithmPreference) -> Self {
+        self.algorithm_preference = preference;
         self
     }
 
@@ -731,9 +783,32 @@ impl ConfigBuilder {
             dtls13_cipher_suites: self.dtls13_cipher_suites,
             kx_groups,
             srtp_profiles: self.srtp_profiles,
+            algorithm_preference: self.algorithm_preference,
             psk: self.psk,
         })
     }
+}
+
+// Walk the provider directly unless the application specifies an order.
+// Only the first occurrence of each configured suite sets its preference.
+fn ordered_suites<'a, T: Copy + 'a, S: PartialEq>(
+    provider: &'a [T],
+    order: Option<&'a [S]>,
+    suite: impl Fn(T) -> S + 'a,
+) -> impl Iterator<Item = T> + 'a {
+    let mut defaults = provider.iter().copied();
+    let mut names = order.unwrap_or_default().iter().enumerate();
+    std::iter::from_fn(move || {
+        let Some(order) = order else {
+            return defaults.next();
+        };
+        names.find_map(|(i, name)| {
+            if order[..i].contains(name) {
+                return None;
+            }
+            provider.iter().copied().find(|&cs| suite(cs) == *name)
+        })
+    })
 }
 
 impl Default for Config {
@@ -782,6 +857,7 @@ impl fmt::Debug for Config {
             .field("dtls13_cipher_suites", &self.dtls13_cipher_suites)
             .field("kx_groups", &self.kx_groups)
             .field("srtp_profiles", &self.srtp_profiles)
+            .field("algorithm_preference", &self.algorithm_preference)
             .field("psk", &self.psk)
             .finish()
     }
@@ -808,6 +884,7 @@ impl fmt::Debug for ConfigBuilder {
             .field("dtls13_cipher_suites", &self.dtls13_cipher_suites)
             .field("kx_groups", &self.kx_groups)
             .field("srtp_profiles", &self.srtp_profiles)
+            .field("algorithm_preference", &self.algorithm_preference)
             .field("psk", &self.psk)
             .finish()
     }
@@ -932,23 +1009,33 @@ mod tests {
     }
 
     #[test]
-    fn filter_dtls12_cipher_suite() {
+    fn filter_dtls12_cipher_suites_in_configured_order() {
+        // The reverse of the built-in providers' order.
+        let order = [
+            Dtls12CipherSuite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256,
+            Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256,
+        ];
         let config = Config::builder()
-            .dtls12_cipher_suites(&[Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256])
+            .dtls12_cipher_suites(&[order[0], order[1], order[0]])
             .build()
-            .expect("should accept single DTLS 1.2 suite");
+            .expect("should accept DTLS 1.2 suites");
         let suites: Vec<_> = config.dtls12_cipher_suites().map(|cs| cs.suite()).collect();
-        assert_eq!(suites, &[Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256]);
+        assert_eq!(suites, order);
     }
 
     #[test]
-    fn filter_dtls13_cipher_suite() {
+    fn filter_dtls13_cipher_suites_in_configured_order() {
+        // The reverse of the built-in providers' order.
+        let order = [
+            Dtls13CipherSuite::CHACHA20_POLY1305_SHA256,
+            Dtls13CipherSuite::AES_128_GCM_SHA256,
+        ];
         let config = Config::builder()
-            .dtls13_cipher_suites(&[Dtls13CipherSuite::AES_256_GCM_SHA384])
+            .dtls13_cipher_suites(&[order[0], order[1], order[0]])
             .build()
-            .expect("should accept single DTLS 1.3 suite");
+            .expect("should accept DTLS 1.3 suites");
         let suites: Vec<_> = config.dtls13_cipher_suites().map(|cs| cs.suite()).collect();
-        assert_eq!(suites, &[Dtls13CipherSuite::AES_256_GCM_SHA384]);
+        assert_eq!(suites, order);
     }
 
     #[test]

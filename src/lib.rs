@@ -46,14 +46,16 @@
 //!   X25519MLKEM768 for DTLS 1.3. Explicit DTLS 1.3 clients send their
 //!   preferred share immediately, fragmenting the ClientHello as needed. Auto
 //!   clients send a classical share and offer the hybrid group for
-//!   HelloRetryRequest. Servers first look for a mutually supported
-//!   post-quantum group in server preference order. They use its share
-//!   immediately when present or request it even if a classical share is ready.
-//!   With no shared post-quantum group, servers accept the first usable
-//!   classical share in client order, requesting their first shared classical
-//!   group only if needed. An explicit `ConfigBuilder::kx_groups` list sets
-//!   preference order within these rules; omitting the hybrid group disables
-//!   it. Certificate signatures remain ECDSA.
+//!   HelloRetryRequest. Servers select a group by algorithm preference (below)
+//!   and request its share if the client did not send one, even if another
+//!   share is ready. An explicit `ConfigBuilder::kx_groups` list sets this
+//!   endpoint's order; omitting the hybrid group disables it. Certificate
+//!   signatures remain ECDSA.
+//! - **Algorithm preference**: Servers select the first cipher suite, key exchange
+//!   group and SRTP profile in their own order that the client offers. Set
+//!   `ConfigBuilder::algorithm_preference` to `AlgorithmPreference::PreferClient`
+//!   to follow the client's order instead. `ConfigBuilder` can set the order of
+//!   each list; suites and groups otherwise follow the crypto provider.
 //! - **Signatures**: ECDSA P‑256/SHA‑256, ECDSA P‑384/SHA‑384
 //! - **DTLS‑SRTP**: Exports keying material for `SRTP_AEAD_AES_256_GCM`,
 //!   `SRTP_AEAD_AES_128_GCM`, and `SRTP_AES128_CM_SHA1_80` ([RFC 5764], [RFC 7714]).
@@ -286,7 +288,7 @@ pub use error::{
 };
 
 mod config;
-pub use config::{Config, ConfigBuilder, Psk, PskResolver};
+pub use config::{AlgorithmPreference, Config, ConfigBuilder, Psk, PskResolver};
 
 #[cfg(feature = "rcgen")]
 pub mod certificate;
@@ -434,8 +436,8 @@ fn looks_like_client_hello(packet: &[u8]) -> bool {
 /// Peek at a buffered DTLS 1.2 ClientHello to decide whether the auto-sense
 /// server fallback should construct a PSK-mode Server12.
 ///
-/// Walks the client's offered cipher suites in order and returns `true` iff
-/// the first one allowed by `config` is a PSK suite. This mirrors the suite
+/// Returns `true` iff the suite selected from the client's offer, following
+/// [`Config::algorithm_preference`], is a PSK suite. This mirrors the suite
 /// selection inside `Server12` itself, so the chosen auth mode matches the
 /// suite that `Server12` will pick once it reprocesses the ClientHello.
 ///
@@ -482,14 +484,16 @@ fn client_hello_wants_psk(packet: &[u8], config: &Config) -> bool {
         return false;
     }
 
-    let allowed: Vec<_> = config.dtls12_cipher_suites().map(|cs| cs.suite()).collect();
-    for chunk in body[pos..pos + suites_len].as_chunks::<2>().0 {
-        let suite = Dtls12CipherSuite::from_u16(u16::from_be_bytes([chunk[0], chunk[1]]));
-        if allowed.contains(&suite) {
-            return suite.is_psk();
-        }
-    }
-    false
+    let offered = body[pos..pos + suites_len]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| Dtls12CipherSuite::from_u16(u16::from_be_bytes(*chunk)));
+    let allowed = config.dtls12_cipher_suites().map(|cs| cs.suite());
+    config
+        .algorithm_preference()
+        .select(offered, allowed)
+        .is_some_and(|suite| suite.is_psk())
 }
 
 impl Dtls {
@@ -1360,6 +1364,32 @@ mod test {
         body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
         body.extend_from_slice(extensions);
         body
+    }
+
+    #[test]
+    fn psk_fallback_follows_the_algorithm_preference() {
+        let psk = Dtls12CipherSuite::ECDHE_PSK_CHACHA20_POLY1305_SHA256;
+        let ecdsa = Dtls12CipherSuite::ECDHE_ECDSA_AES128_GCM_SHA256;
+        let wants_psk = |offer: [Dtls12CipherSuite; 2], preference| {
+            let mut body = min_ch_body();
+            // Replace the suite list, which follows the empty session id and cookie.
+            let suites = offer.iter().flat_map(|suite| suite.as_u16().to_be_bytes());
+            body.splice(36..40, [0, 4].into_iter().chain(suites));
+            let len = body.len() as u32;
+            let packet = make_record(0x16, &make_handshake(0x01, len, 0, len, &body));
+            let config = Config::builder()
+                .with_psk_server(None, Arc::new(FixedPsk))
+                .algorithm_preference(preference)
+                .build()
+                .expect("PSK config");
+            client_hello_wants_psk(&packet, &config)
+        };
+
+        assert!(wants_psk([psk, ecdsa], AlgorithmPreference::PreferClient));
+        assert!(!wants_psk([ecdsa, psk], AlgorithmPreference::PreferClient));
+        // The built-in providers list certificate suites first.
+        assert!(!wants_psk([psk, ecdsa], AlgorithmPreference::PreferServer));
+        assert!(!wants_psk([ecdsa, psk], AlgorithmPreference::PreferServer));
     }
 
     #[test]
