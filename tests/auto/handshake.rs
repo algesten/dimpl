@@ -6,10 +6,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{AlgorithmPreference, Dtls, Error, Output, SrtpProfile};
+use dimpl::{, Dtls, Error, Output, SrtpProfile};
+use dimpl::crypto::{Dtls12CipherSuite, Dtls13CipherSuite, SignatureScheme};
+use dimpl::{AlgorithmPreference, Config, Dtls, DtlsCipherSuite, DtlsSignatureScheme, Error, HashAlgorithm};
+use dimpl::{NamedGroup, Output, PeerAuthentication, ProtocolVersion, SignatureAlgorithm, SrtpProfile};
 
 use crate::common::*;
-use crate::shared::{Constructor, SRTP_PROFILE_CASES, handshake_with_srtp};
+use crate::shared::{Constructor, SRTP_PROFILE_CASES, handshake_with_config, handshake_with_srtp};
 
 const SRTP_MODES: [(&str, Constructor, Constructor); 5] = [
     ("auto to 1.2", Dtls::new_auto, Dtls::new_12),
@@ -20,7 +23,71 @@ const SRTP_MODES: [(&str, Constructor, Constructor); 5] = [
 ];
 
 #[test]
-fn auto_configured_srtp_order_and_allowlist() {
+fn connected_reports_negotiated_parameters() {
+    let modes: [(Constructor, Constructor, ProtocolVersion); 7] = [
+        (Dtls::new_12, Dtls::new_12, ProtocolVersion::DTLS1_2),
+        (Dtls::new_13, Dtls::new_13, ProtocolVersion::DTLS1_3),
+        (Dtls::new_auto, Dtls::new_12, ProtocolVersion::DTLS1_2),
+        (Dtls::new_auto, Dtls::new_13, ProtocolVersion::DTLS1_3),
+        (Dtls::new_12, Dtls::new_auto, ProtocolVersion::DTLS1_2),
+        (Dtls::new_13, Dtls::new_auto, ProtocolVersion::DTLS1_3),
+        (Dtls::new_auto, Dtls::new_auto, ProtocolVersion::DTLS1_3),
+    ];
+    let suite12 = Dtls12CipherSuite::ECDHE_ECDSA_AES256_GCM_SHA384;
+    let suite13 = Dtls13CipherSuite::AES_256_GCM_SHA384;
+    let profile = SrtpProfile::AEAD_AES_128_GCM;
+    for (client_new, server_new, protocol_version) in modes {
+        for cookie in [false, true] {
+            let config = |groups: &[NamedGroup]| {
+                Arc::new(
+                    Config::builder()
+                        .use_server_cookie(cookie)
+                        .dtls12_cipher_suites(&[suite12])
+                        .dtls13_cipher_suites(&[suite13])
+                        .kx_groups(groups)
+                        .srtp_profiles(&[profile])
+                        .build()
+                        .expect("config"),
+                )
+            };
+            let (client, server) = handshake_with_config(
+                client_new,
+                server_new,
+                config(&[NamedGroup::X25519, NamedGroup::Secp384r1]),
+                config(&[NamedGroup::Secp384r1]),
+            );
+            let (suite, signature) = if protocol_version == ProtocolVersion::DTLS1_2 {
+                (
+                    DtlsCipherSuite::Dtls12(suite12),
+                    DtlsSignatureScheme::Dtls12 {
+                        hash: HashAlgorithm::SHA256,
+                        signature: SignatureAlgorithm::ECDSA,
+                    },
+                )
+            } else {
+                (
+                    DtlsCipherSuite::Dtls13(suite13),
+                    DtlsSignatureScheme::Dtls13(SignatureScheme::ECDSA_SECP256R1_SHA256),
+                )
+            };
+            for side in [client, server] {
+                let parameters = side.negotiated_parameters.expect("parameters");
+                assert_eq!(parameters.protocol_version, protocol_version);
+                assert_eq!(parameters.srtp_profile, Some(profile));
+                assert_eq!(parameters.dtls_cipher_suite, suite);
+                assert_eq!(parameters.key_exchange_group, Some(NamedGroup::Secp384r1));
+                assert_eq!(parameters.peer_signature_scheme, Some(signature));
+                assert_eq!(
+                    parameters.peer_authentication,
+                    PeerAuthentication::Certificate
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn auto_configured_srtp_server_order_and_allowlist() {
     for (name, client_new, server_new) in SRTP_MODES {
         for cookie in [false, true] {
             for (client_profiles, server_profiles, expected) in SRTP_PROFILE_CASES {
@@ -110,6 +177,10 @@ fn auto_disjoint_srtp_profiles_complete_without_srtp_keys() {
         );
         assert!(client.keying_material.is_none(), "{name}");
         assert!(server.keying_material.is_none(), "{name}");
+        let client = client.negotiated_parameters.expect("client parameters");
+        let server = server.negotiated_parameters.expect("server parameters");
+        assert_eq!(client.srtp_profile, None, "{name}");
+        assert_eq!(client, server, "{name}");
     }
 }
 

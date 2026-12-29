@@ -1,6 +1,9 @@
 # Unreleased
 
-  * Prefer server algorithm order by default and honor configured cipher order (breaking) #248
+  * Report negotiated parameters and peer authentication in `Output::Connected`
+    (breaking)
+  * Prefer server algorithm order by default and honor configured cipher order
+    (breaking) #248
   * Run DTLS 1.3 interop tests against OpenSSL 4.1 #243
   * Send certificate chains and emit peer intermediates before the leaf #241
   * Fix server panic when a packet arrives before the first timeout #240
@@ -19,9 +22,12 @@
   * Generate self-signed certificates via crypto provider (breaking) #225
   * Fix DTLS 1.3 panic when a handshake flight needs more than 12 records #224
   * Add X25519MLKEM768 key exchange for DTLS 1.3 #221
-  * Return `BufferTooSmall` for `PeerCert` when the poll buffer is too small #218
-  * Draw handshake randoms, cookie secrets, nonces and jitter from `secure_random` #219
-  * Configure SRTP profiles with server preference order for DTLS 1.2/1.3 (breaking) #215
+  * Return `BufferTooSmall` for `PeerCert` when the poll buffer is too small
+    #218
+  * Draw handshake randoms, cookie secrets, nonces and jitter from
+    `secure_random` #219
+  * Configure SRTP profiles with server preference order for DTLS 1.2/1.3
+    (breaking) #215
   * Add ECDHE_PSK_CHACHA20_POLY1305_SHA256 for DTLS 1.2 #207
   * Reject unsupported curves and unoffered groups in DTLS 1.2 key exchange #207
   * Deny compiler warnings across CI feature configurations #210
@@ -43,11 +49,13 @@
   * Ignore and ACK DTLS 1.3 post-handshake session tickets #182
   * ACK retransmitted DTLS 1.3 KeyUpdates after ACK loss #180
   * Complete DTLS 1.3 shutdown when answering the peer close_notify #181
-  * Start handshake clocks at ClientHello and honor timing settings consistently #162
+  * Start handshake clocks at ClientHello and honor timing settings consistently
+    #162
   * Update OpenSSL test dependency to resolve security advisories #176
   * Remove `HandshakePending`. All errors are fatal. (breaking) #175
   * Return accepted byte counts from `send_application_data` (breaking) #175
-  * Parse DTLS 1.2/1.3 handshake payloads before committing transcript state #174
+  * Parse DTLS 1.2/1.3 handshake payloads before committing transcript state
+    #174
   * Accept DTLS 1.3 ACKs for earlier handshake and KeyUpdate transmissions #173
 
 # 0.7.6
@@ -70,7 +78,8 @@
 
 # 0.7.2
 
-  * Stop advertising unsupported RSA signatures in DTLS 1.2 CertificateRequest #157
+  * Stop advertising unsupported RSA signatures in DTLS 1.2 CertificateRequest
+    #157
 
 # 0.7.1
 
@@ -109,12 +118,14 @@
 
 # 0.6.1
 
-  * Fix auto-sense server falling back to DTLS 1.2 on non-ClientHello parse errors #106
+  * Fix auto-sense server falling back to DTLS 1.2 on non-ClientHello parse
+    errors #106
 
 # 0.6.0
 
   * Implement graceful shutdown #91
-  * Add PSK (Pre-Shared Key) cipher suite `PSK_AES128_CCM_8` for DTLS 1.2 (breaking) #92
+  * Add PSK (Pre-Shared Key) cipher suite `PSK_AES128_CCM_8` for DTLS 1.2
+    (breaking) #92
   * Fix DTLS 1.2 signature hash mismatch for P-384 keys #97
 
 # 0.5.0

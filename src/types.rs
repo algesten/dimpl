@@ -13,10 +13,78 @@ use nom::bytes::complete::take;
 use nom::number::complete::{be_u8, be_u16};
 
 use crate::buffer::Buf;
+use crate::crypto::{Dtls12CipherSuite, SrtpProfile};
 use crate::time_tricks::InstantExt;
 use crate::{CryptoError, SeededRng};
 
 pub type NamedGroupVec = ArrayVec<NamedGroup, { NamedGroup::supported().len() }>;
+
+// ============================================================================
+// Negotiated Parameters
+// ============================================================================
+
+/// Parameters selected during a completed DTLS handshake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NegotiatedParameters {
+    /// The negotiated DTLS protocol version.
+    pub protocol_version: ProtocolVersion,
+    /// The negotiated SRTP profile, or `None` if SRTP was not negotiated.
+    pub srtp_profile: Option<SrtpProfile>,
+    /// The negotiated cipher suite.
+    pub dtls_cipher_suite: DtlsCipherSuite,
+    /// The key exchange group, or `None` for plain PSK cipher suites.
+    pub key_exchange_group: Option<NamedGroup>,
+    /// The scheme of the peer's verified handshake signature, not its certificate's signature.
+    ///
+    /// This is the server's `ServerKeyExchange` signature in DTLS 1.2, or the
+    /// peer's `CertificateVerify` signature otherwise. It is `None` for PSK
+    /// authentication or when the peer did not authenticate with a certificate.
+    pub peer_signature_scheme: Option<DtlsSignatureScheme>,
+    /// How the peer authenticated during the handshake.
+    ///
+    /// Certificate-chain trust and peer identity must still be validated by the application.
+    pub peer_authentication: PeerAuthentication,
+}
+
+/// A negotiated cipher suite for either supported DTLS version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtlsCipherSuite {
+    /// A DTLS 1.2 cipher suite.
+    Dtls12(Dtls12CipherSuite),
+    /// A DTLS 1.3 cipher suite.
+    Dtls13(Dtls13CipherSuite),
+}
+
+/// A handshake signature scheme for either supported DTLS version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtlsSignatureScheme {
+    /// A DTLS 1.2 hash and signature algorithm pair.
+    ///
+    /// Unlike DTLS 1.3 schemes, this does not indicate the curve of an ECDSA key.
+    Dtls12 {
+        /// The hash algorithm.
+        hash: HashAlgorithm,
+        /// The signature algorithm.
+        signature: SignatureAlgorithm,
+    },
+    /// A DTLS 1.3 signature scheme, which for ECDSA also identifies the curve.
+    Dtls13(SignatureScheme),
+}
+
+/// The peer's authentication method in a completed handshake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PeerAuthentication {
+    /// The peer proved possession of its certificate's private key.
+    ///
+    /// This does not imply certificate-chain trust or application-level identity validation.
+    Certificate,
+    /// The peer proved possession of the pre-shared key.
+    Psk,
+    /// The peer did not authenticate, as when a server does not request a client certificate.
+    Unauthenticated,
+}
 
 // ============================================================================
 // Random

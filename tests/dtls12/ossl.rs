@@ -88,7 +88,7 @@ fn dtls12_ossl_client_handshake() {
                         panic!("Server failed to handle client packet: {:?}", e);
                     }
                 }
-                Output::Connected => {
+                Output::Connected(_) => {
                     client_connected = true;
                     println!("Client connected");
                 }
@@ -299,7 +299,7 @@ fn dtls12_ossl_server_handshake() {
                         .handle_receive(data, &mut client_events)
                         .expect("Client failed to handle server packet");
                 }
-                Output::Connected => {
+                Output::Connected(_) => {
                     server_connected = true;
                 }
                 Output::PeerCert(_cert) => {
@@ -538,7 +538,7 @@ fn dtls12_ossl_client_retransmit_on_timeout() {
                         panic!("Server failed to handle client packet: {:?}", e);
                     }
                 }
-                Output::Connected => {
+                Output::Connected(_) => {
                     client_connected = true;
                 }
                 Output::Timeout(_) => break,
@@ -622,7 +622,7 @@ fn dtls12_ossl_client_handles_duplicates() {
                         panic!("Server failed to handle client packet: {:?}", e);
                     }
                 }
-                Output::Connected => {
+                Output::Connected(_) => {
                     client_connected = true;
                 }
                 Output::KeyingMaterial(km, profile) => {
@@ -794,7 +794,7 @@ fn dtls12_ossl_server_bidirectional_data() {
                         .handle_receive(data, &mut client_events)
                         .expect("Client failed to handle server packet");
                 }
-                Output::Connected => {
+                Output::Connected(_) => {
                     server_connected = true;
                 }
                 Output::KeyingMaterial(_km, _profile) if !server_first_sent => {

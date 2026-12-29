@@ -635,6 +635,7 @@ impl State {
 
         // Save selected cipher suite and key data for SendServerHello
         server.engine.set_cipher_suite(selected_cipher_suite);
+        server.engine.set_key_exchange_group(selected_group);
 
         // Store the selected group and pub key range in a way SendServerHello can access.
         // We encode them into extension_data: first the group as 2 bytes, then the start/end
@@ -976,6 +977,7 @@ impl State {
             hash_alg,
             sig_alg,
         )?;
+        server.engine.set_peer_signature_scheme(scheme);
 
         trace!("Client CertificateVerify verified: {:?}", scheme);
 
@@ -1053,7 +1055,12 @@ impl State {
         server.engine.flight_stop_resend_timers();
 
         // Emit Connected event
-        server.local_events.push_back(LocalEvent::Connected);
+        let parameters = server
+            .engine
+            .negotiated_parameters(server.negotiated_srtp_profile)?;
+        server
+            .local_events
+            .push_back(LocalEvent::Connected(parameters));
 
         // Extract and emit SRTP keying material if negotiated
         if let Some(profile) = server.negotiated_srtp_profile

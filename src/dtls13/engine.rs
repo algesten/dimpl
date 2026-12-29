@@ -12,6 +12,7 @@ use crate::crypto::Cipher;
 use crate::crypto::HmacProvider;
 use crate::crypto::Nonce;
 use crate::crypto::SigningKey;
+use crate::crypto::SrtpProfile;
 use crate::crypto::SupportedDtls13CipherSuite;
 use crate::crypto::SupportedKxGroup;
 use crate::crypto::prf_hkdf;
@@ -26,9 +27,10 @@ use crate::dtls13::message::KeyUpdateRequest;
 use crate::dtls13::message::MessageType;
 use crate::dtls13::message::Sequence;
 use crate::timer::{HandshakeTimers, Timeout, deadline};
-use crate::types::{HashAlgorithm, Random};
+use crate::types::{HashAlgorithm, NamedGroup, ProtocolVersion, Random, SignatureScheme};
 use crate::window::ReplayWindow;
-use crate::{Config, CryptoError, DtlsCertificate, Error, InternalError, Output, SeededRng};
+use crate::{Config, CryptoError, DtlsCertificate, DtlsCipherSuite, DtlsSignatureScheme, Error};
+use crate::{InternalError, NegotiatedParameters, Output, PeerAuthentication, SeededRng};
 
 const MAX_DEFRAGMENT_PACKETS: usize = 50;
 
@@ -68,6 +70,12 @@ pub struct Engine {
 
     /// The cipher suite in use. Set by ServerHello.
     cipher_suite: Option<Dtls13CipherSuite>,
+
+    /// The key exchange group selected by ServerHello.
+    key_exchange_group: Option<NamedGroup>,
+
+    /// Scheme of the peer's handshake signature. Set only once verified.
+    peer_signature_scheme: Option<SignatureScheme>,
 
     /// Handshake send keys (epoch 2)
     hs_send_keys: Option<EpochKeys>,
@@ -229,6 +237,8 @@ impl Engine {
             queue_rx: QueueRx::new(),
             queue_tx: QueueTx::new(),
             cipher_suite: None,
+            key_exchange_group: None,
+            peer_signature_scheme: None,
             hs_send_keys: None,
             hs_recv_keys: None,
             hs_expected_recv_seq: 0,
@@ -324,6 +334,35 @@ impl Engine {
 
     pub fn set_cipher_suite(&mut self, cipher_suite: Dtls13CipherSuite) {
         self.cipher_suite = Some(cipher_suite);
+    }
+
+    pub fn set_key_exchange_group(&mut self, group: NamedGroup) {
+        self.key_exchange_group = Some(group);
+    }
+
+    pub fn set_peer_signature_scheme(&mut self, scheme: SignatureScheme) {
+        self.peer_signature_scheme = Some(scheme);
+    }
+
+    pub fn negotiated_parameters(
+        &self,
+        srtp_profile: Option<SrtpProfile>,
+    ) -> Result<NegotiatedParameters, Error> {
+        let cipher_suite = self.cipher_suite.ok_or(Error::InvalidState(
+            crate::InvalidStateError::NoCipherSuiteSelected,
+        ))?;
+        Ok(NegotiatedParameters {
+            protocol_version: ProtocolVersion::DTLS1_3,
+            srtp_profile,
+            dtls_cipher_suite: DtlsCipherSuite::Dtls13(cipher_suite),
+            key_exchange_group: self.key_exchange_group,
+            peer_signature_scheme: self.peer_signature_scheme.map(DtlsSignatureScheme::Dtls13),
+            peer_authentication: if self.peer_signature_scheme.is_some() {
+                PeerAuthentication::Certificate
+            } else {
+                PeerAuthentication::Unauthenticated
+            },
+        })
     }
 
     pub fn app_send_epoch(&self) -> u16 {

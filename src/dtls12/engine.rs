@@ -5,15 +5,17 @@ use std::time::Instant;
 
 use super::queue::{QueueRx, QueueTx};
 use crate::buffer::{Buf, BufferPool, TmpBuf};
-use crate::crypto::{Aad, Iv, Nonce};
+use crate::crypto::{Aad, Iv, Nonce, SrtpProfile};
 use crate::dtls12::context::{AuthMode, CryptoContext};
 use crate::dtls12::incoming::{Incoming, Record, RecordHandler};
+use crate::dtls12::message::SignatureAndHashAlgorithm;
 use crate::dtls12::message::{Body, HashAlgorithm, Header, MessageType, ProtocolVersion, Sequence};
 use crate::dtls12::message::{ContentType, DTLSRecord, Dtls12CipherSuite, Handshake};
 use crate::error::bounded_error_len;
 use crate::timer::{HandshakeTimers, Timeout, deadline};
 use crate::window::ReplayWindow;
-use crate::{Config, Error, InternalError, Output, SeededRng};
+use crate::{Config, DtlsCipherSuite, DtlsSignatureScheme, Error, InternalError};
+use crate::{NegotiatedParameters, Output, PeerAuthentication, SeededRng};
 
 const MAX_DEFRAGMENT_PACKETS: usize = 50;
 
@@ -50,6 +52,9 @@ pub struct Engine {
 
     /// The cipher suite in use. Set by ServerHello.
     cipher_suite: Option<Dtls12CipherSuite>,
+
+    /// Algorithm of the peer's handshake signature. Set only once verified.
+    peer_signature_algorithm: Option<SignatureAndHashAlgorithm>,
 
     /// Per-record explicit nonce length, cached from the provider suite at
     /// `set_cipher_suite` time. 0 for ChaCha20-Poly1305, 8 for AES-GCM.
@@ -149,6 +154,7 @@ impl Engine {
             queue_rx: QueueRx::new(),
             queue_tx: QueueTx::new(),
             cipher_suite: None,
+            peer_signature_algorithm: None,
             explicit_nonce_len: 0,
             min_protected_fragment_len: 0,
             crypto_context,
@@ -202,6 +208,41 @@ impl Engine {
     /// Get a reference to the cipher suite
     pub fn cipher_suite(&self) -> Option<Dtls12CipherSuite> {
         self.cipher_suite
+    }
+
+    pub fn set_peer_signature_algorithm(&mut self, algorithm: SignatureAndHashAlgorithm) {
+        self.peer_signature_algorithm = Some(algorithm);
+    }
+
+    pub fn negotiated_parameters(
+        &self,
+        srtp_profile: Option<SrtpProfile>,
+    ) -> Result<NegotiatedParameters, Error> {
+        let cipher_suite = self.cipher_suite.ok_or(Error::InvalidState(
+            crate::InvalidStateError::NoCipherSuiteSelected,
+        ))?;
+        Ok(NegotiatedParameters {
+            protocol_version: ProtocolVersion::DTLS1_2,
+            srtp_profile,
+            dtls_cipher_suite: DtlsCipherSuite::Dtls12(cipher_suite),
+            key_exchange_group: self
+                .crypto_context
+                .get_key_exchange_group_info()
+                .map(|(_, group)| group),
+            peer_signature_scheme: self.peer_signature_algorithm.map(|algorithm| {
+                DtlsSignatureScheme::Dtls12 {
+                    hash: algorithm.hash,
+                    signature: algorithm.signature,
+                }
+            }),
+            peer_authentication: if cipher_suite.is_psk() {
+                PeerAuthentication::Psk
+            } else if self.peer_signature_algorithm.is_some() {
+                PeerAuthentication::Certificate
+            } else {
+                PeerAuthentication::Unauthenticated
+            },
+        })
     }
 
     /// Minimum length of a protected record's encrypted fragment for the

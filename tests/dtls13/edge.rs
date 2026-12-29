@@ -99,7 +99,7 @@ fn peer_cert_reports_buffer_too_small_and_is_retained() {
                                 server.handle_packet(p).expect("server handle");
                             }
                             Output::PeerCert(cert) => peer_cert = Some(cert.to_vec()),
-                            Output::Connected => {}
+                            Output::Connected(_) => {}
                             Output::Timeout(_) => break,
                             other => panic!("unexpected after BufferTooSmall({needed}): {other:?}"),
                         }
@@ -111,7 +111,7 @@ fn peer_cert_reports_buffer_too_small_and_is_retained() {
                     Output::Packet(p) => {
                         server.handle_packet(p).expect("server handle");
                     }
-                    Output::Connected => {}
+                    Output::Connected(_) => {}
                     Output::Timeout(_) => break,
                     _ => {}
                 }
@@ -2225,7 +2225,7 @@ fn handshake_ack_gap_does_not_busy_loop() {
                         client_timeout = t;
                         break;
                     }
-                    Output::Connected => connected = true,
+                    Output::Connected(_) => connected = true,
                     _ => {}
                 }
             }

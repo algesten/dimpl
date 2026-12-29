@@ -56,7 +56,7 @@ use crate::dtls13::message::SupportedGroupsExtension;
 use crate::dtls13::message::SupportedVersionsClientHello;
 use crate::dtls13::message::UseSrtpExtension;
 use crate::timer::HandshakeTimers;
-use crate::{Error, InternalError, KeyingMaterial, Output};
+use crate::{Error, InternalError, KeyingMaterial, NegotiatedParameters, Output};
 
 /// DTLS 1.3 client
 pub struct Client {
@@ -130,7 +130,7 @@ pub struct Client {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LocalEvent {
     PeerCert(usize),
-    Connected,
+    Connected(NegotiatedParameters),
     KeyingMaterial(ArrayVec<u8, 88>, SrtpProfile),
 }
 
@@ -680,6 +680,7 @@ impl State {
         key_exchange
             .complete(peer_pub_key, &mut shared_secret)
             .map_err(Error::CryptoError)?;
+        client.engine.set_key_exchange_group(server_group);
 
         // Derive handshake secrets
         let (c_hs_traffic, s_hs_traffic, handshake_secret) =
@@ -897,6 +898,7 @@ impl State {
             hash_alg,
             sig_alg,
         )?;
+        client.engine.set_peer_signature_scheme(scheme);
 
         trace!("Server CertificateVerify verified: {:?}", scheme);
 
@@ -1086,7 +1088,12 @@ impl State {
         // received our epoch-2 flight.
 
         // Emit Connected event
-        client.local_events.push_back(LocalEvent::Connected);
+        let parameters = client
+            .engine
+            .negotiated_parameters(client.negotiated_srtp_profile)?;
+        client
+            .local_events
+            .push_back(LocalEvent::Connected(parameters));
 
         // Extract and emit SRTP keying material if negotiated
         if let Some(profile) = client.negotiated_srtp_profile
@@ -1532,7 +1539,7 @@ impl LocalEvent {
                     Ok(Output::Intermediate(&buf[..l]))
                 }
             }
-            LocalEvent::Connected => Ok(Output::Connected),
+            LocalEvent::Connected(parameters) => Ok(Output::Connected(parameters)),
             LocalEvent::KeyingMaterial(m, profile) => {
                 Ok(Output::KeyingMaterial(KeyingMaterial::new(&m), profile))
             }

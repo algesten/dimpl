@@ -18,6 +18,7 @@ use std::time::Instant;
 use arrayvec::ArrayVec;
 use subtle::ConstantTimeEq;
 
+use crate::Output;
 use crate::auto::HybridClientHello;
 use crate::buffer::{Buf, ToBuf};
 use crate::crypto::SrtpProfile;
@@ -31,7 +32,7 @@ use crate::dtls12::message::{DigitallySigned, Dtls12CipherSuite};
 use crate::dtls12::message::{ExtensionType, KeyExchangeAlgorithm, MessageType, ProtocolVersion};
 use crate::dtls12::message::{NamedGroup, Random, SessionId, SignatureAndHashAlgorithm};
 use crate::timer::HandshakeTimers;
-use crate::{Config, DtlsCertificate, Error, InternalError, KeyingMaterial, Output};
+use crate::{Config, DtlsCertificate, Error, InternalError, KeyingMaterial, NegotiatedParameters};
 
 /// DTLS client
 pub struct Client {
@@ -90,7 +91,7 @@ pub struct Client {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LocalEvent {
     PeerCert(usize),
-    Connected,
+    Connected(NegotiatedParameters),
     KeyingMaterial(ArrayVec<u8, 88>, SrtpProfile),
 }
 
@@ -744,6 +745,9 @@ impl State {
             .crypto_context_mut()
             .verify_signature(&signed_data, &temp_signed, signature_bytes, cert_der)
             .map_err(Error::CryptoError)?;
+        client
+            .engine
+            .set_peer_signature_algorithm(signature_algorithm);
 
         trace!(
             "ServerKeyExchange signature verified: {:?}",
@@ -1245,7 +1249,12 @@ impl State {
         client.engine.flight_stop_resend_timers();
 
         // Emit Connected event
-        client.local_events.push_back(LocalEvent::Connected);
+        let parameters = client
+            .engine
+            .negotiated_parameters(client.negotiated_srtp_profile)?;
+        client
+            .local_events
+            .push_back(LocalEvent::Connected(parameters));
 
         // Extract and emit SRTP keying material if we have a negotiated profile
         if let Some(profile) = client.negotiated_srtp_profile {
@@ -1528,7 +1537,7 @@ impl LocalEvent {
                     Ok(Output::Intermediate(&buf[..l]))
                 }
             }
-            LocalEvent::Connected => Ok(Output::Connected),
+            LocalEvent::Connected(parameters) => Ok(Output::Connected(parameters)),
             LocalEvent::KeyingMaterial(m, profile) => {
                 Ok(Output::KeyingMaterial(KeyingMaterial::new(&m), profile))
             }

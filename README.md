@@ -139,8 +139,11 @@ fn example_event_loop(mut dtls: Dtls) -> Result<(), dimpl::Error> {
                     out_buf.resize(needed, 0);
                 }
                 Output::Timeout(t) => { next_wake = Some(t); break; }
-                Output::Connected => {
-                    // DTLS established — application may start sending
+                Output::Connected(_parameters) => {
+                    // DTLS established — application may start sending.
+                    // Parameters contain the protocol version, cipher suite,
+                    // optional SRTP profile and key exchange group, and the
+                    // peer's signature scheme and authentication method.
                 }
                 Output::Intermediate(_der) => {
                     // Save this intermediate for validation at PeerCert.

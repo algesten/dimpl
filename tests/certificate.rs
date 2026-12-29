@@ -10,7 +10,8 @@ use dimpl::certificate::{CertificateError, generate_self_signed_certificate_with
 use dimpl::crypto::{Buf, SignatureScheme, cert_named_group};
 use dimpl::crypto::{CryptoProvider, HashAlgorithm, NamedGroup, SignatureAlgorithm};
 use dimpl::crypto::{KeyProvider, SigningKey};
-use dimpl::{Config, Dtls, DtlsCertificate, Output};
+use dimpl::{Config, Dtls, DtlsCertificate, DtlsSignatureScheme, NegotiatedParameters, Output};
+use dimpl::{PeerAuthentication, ProtocolVersion};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 const SCHEMES: [(SignatureScheme, HashAlgorithm, NamedGroup); 2] = [
@@ -151,6 +152,15 @@ fn generated_certificates_complete_a_handshake() {
                     Some(client_cert.certificate),
                     "{context}: server's peer"
                 );
+                for parameters in [client_saw.parameters, server_saw.parameters] {
+                    let parameters = parameters.expect("connected parameters");
+                    assert_signature_scheme(&parameters, scheme, &context);
+                    assert_eq!(
+                        parameters.peer_authentication,
+                        PeerAuthentication::Certificate,
+                        "{context}"
+                    );
+                }
             }
         }
     }
@@ -215,6 +225,107 @@ fn intermediate_events_precede_the_leaf_in_reverse_wire_order() {
 }
 
 #[test]
+fn connected_reports_the_peers_signature_scheme() {
+    let versions: [NewDtls; 3] = [Dtls::new_12, Dtls::new_13, Dtls::new_auto];
+    let client_scheme = SignatureScheme::ECDSA_SECP256R1_SHA256;
+    let server_scheme = SignatureScheme::ECDSA_SECP384R1_SHA384;
+    for (name, provider) in providers() {
+        for new in versions {
+            let client_cert = generate_self_signed_certificate_with(&provider, client_scheme)
+                .expect("client certificate");
+            let server_cert = generate_self_signed_certificate_with(&provider, server_scheme)
+                .expect("server certificate");
+            let config = Arc::new(
+                Config::builder()
+                    .with_crypto_provider(provider.clone())
+                    .build()
+                    .expect("config"),
+            );
+            let now = Instant::now();
+            let mut client = new(Arc::clone(&config), client_cert, now);
+            let mut server = new(config, server_cert, now);
+            client.set_active(true);
+
+            let (client, server) = handshake(&mut client, &mut server, now, name);
+            let client = client.parameters.expect("client parameters");
+            let server = server.parameters.expect("server parameters");
+            assert_signature_scheme(&client, server_scheme, name);
+            assert_signature_scheme(&server, client_scheme, name);
+        }
+    }
+}
+
+/// DTLS 1.2 lets a P-384 key sign with SHA-256, which no DTLS 1.3 scheme describes.
+#[test]
+#[cfg(feature = "rust-crypto")]
+fn dtls12_reports_the_hash_when_it_does_not_match_the_curve() {
+    #[derive(Debug)]
+    struct Sha256Keys(&'static dyn KeyProvider);
+
+    #[derive(Debug)]
+    struct Sha256Key(Box<dyn SigningKey>);
+
+    impl KeyProvider for Sha256Keys {
+        fn load_private_key(&self, key_der: &[u8]) -> Result<Box<dyn SigningKey>, CryptoError> {
+            Ok(Box::new(Sha256Key(self.0.load_private_key(key_der)?)))
+        }
+    }
+
+    impl SigningKey for Sha256Key {
+        fn sign(
+            &mut self,
+            data: &[u8],
+            hash_alg: HashAlgorithm,
+            out: &mut Buf,
+        ) -> Result<(), CryptoError> {
+            self.0.sign(data, hash_alg, out)
+        }
+
+        fn algorithm(&self) -> SignatureAlgorithm {
+            self.0.algorithm()
+        }
+
+        fn hash_algorithm(&self) -> HashAlgorithm {
+            HashAlgorithm::SHA256
+        }
+
+        fn supported_hash_algorithms(&self) -> &[HashAlgorithm] {
+            &[HashAlgorithm::SHA256]
+        }
+    }
+
+    let provider = dimpl::crypto::rust_crypto::default_provider();
+    let cert = || {
+        generate_self_signed_certificate_with(&provider, SignatureScheme::ECDSA_SECP384R1_SHA384)
+            .expect("P-384 certificate")
+    };
+    let config = Arc::new(
+        Config::builder()
+            .with_crypto_provider(CryptoProvider {
+                key_provider: Box::leak(Box::new(Sha256Keys(provider.key_provider))),
+                ..provider.clone()
+            })
+            .build()
+            .expect("config"),
+    );
+    let now = Instant::now();
+    let mut client = Dtls::new_12(Arc::clone(&config), cert(), now);
+    let mut server = Dtls::new_12(config, cert(), now);
+    client.set_active(true);
+
+    let (client, server) = handshake(&mut client, &mut server, now, "P-384 with SHA-256");
+    for side in [client, server] {
+        assert_eq!(
+            side.parameters.expect("parameters").peer_signature_scheme,
+            Some(DtlsSignatureScheme::Dtls12 {
+                hash: HashAlgorithm::SHA256,
+                signature: SignatureAlgorithm::ECDSA,
+            })
+        );
+    }
+}
+
+#[test]
 fn intermediate_list_limits() {
     for certs in [vec![vec![]], vec![vec![1]; 32]] {
         assert!(matches!(
@@ -262,7 +373,28 @@ fn provider_without_key_generation_reports_the_scheme() {
     }
 }
 
-/// Runs the handshake to completion and returns the certificate each side received.
+/// Checks the reported scheme, which DTLS 1.2 expresses as a hash and signature pair.
+fn assert_signature_scheme(
+    parameters: &NegotiatedParameters,
+    scheme: SignatureScheme,
+    context: &str,
+) {
+    let expected = if parameters.protocol_version == ProtocolVersion::DTLS1_2 {
+        DtlsSignatureScheme::Dtls12 {
+            hash: scheme.hash_algorithm(),
+            signature: SignatureAlgorithm::ECDSA,
+        }
+    } else {
+        DtlsSignatureScheme::Dtls13(scheme)
+    };
+    assert_eq!(
+        parameters.peer_signature_scheme,
+        Some(expected),
+        "{context}"
+    );
+}
+
+/// Runs the handshake to completion and returns each side's observations.
 fn handshake(
     client: &mut Dtls,
     server: &mut Dtls,
@@ -299,6 +431,7 @@ struct Side {
     connected: bool,
     peer_cert: Option<Vec<u8>>,
     intermediates: Vec<Vec<u8>>,
+    parameters: Option<NegotiatedParameters>,
 }
 
 impl Side {
@@ -309,7 +442,10 @@ impl Side {
         loop {
             match endpoint.poll_output(&mut buf) {
                 Output::Packet(p) => packets.push(p.to_vec()),
-                Output::Connected => self.connected = true,
+                Output::Connected(parameters) => {
+                    assert!(self.parameters.replace(parameters).is_none());
+                    self.connected = true;
+                }
                 Output::BufferTooSmall { needed } => {
                     assert!(needed > buf.len());
                     buf.resize(needed, 0);
