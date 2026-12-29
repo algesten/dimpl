@@ -1,6 +1,6 @@
 # Unreleased
 
-  * Add `ConfigBuilder::algorithm_preference`; servers now select all algorithms in their own order by default (breaking)
+  * Add `ConfigBuilder::algorithm_preference`; servers now select all algs in their own order by default (breaking)
   * Use the order of `ConfigBuilder::dtls12_cipher_suites` and `dtls13_cipher_suites` as preference (breaking)
   * Run DTLS 1.3 interop tests against OpenSSL 4.1 #243
   * Send certificate chains and emit peer intermediates before the leaf #241

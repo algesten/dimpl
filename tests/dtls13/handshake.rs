@@ -3,9 +3,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{
-    AlgorithmPreference, CertificateError, Config, Dtls, DtlsCertificate, Error, SrtpProfile,
-};
+use dimpl::{AlgorithmPreference, CertificateError, Config, Dtls, DtlsCertificate, Error};
+use dimpl::SrtpProfile;
 
 use crate::common::*;
 use crate::shared::{SRTP_PROFILE_CASES, handshake_with_srtp};
