@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{Dtls, Error, Output, SrtpProfile};
+use dimpl::{AlgorithmPreference, Dtls, Error, Output, SrtpProfile};
 
 use crate::common::*;
 use crate::shared::{Constructor, SRTP_PROFILE_CASES, handshake_with_srtp};
@@ -20,29 +20,35 @@ const SRTP_MODES: [(&str, Constructor, Constructor); 5] = [
 ];
 
 #[test]
-fn auto_configured_srtp_server_order_and_allowlist() {
+fn auto_configured_srtp_order_and_allowlist() {
     for (name, client_new, server_new) in SRTP_MODES {
         for cookie in [false, true] {
             for (client_profiles, server_profiles, expected) in SRTP_PROFILE_CASES {
-                let (client, server) = handshake_with_srtp(
-                    client_new,
-                    server_new,
-                    Some(&client_profiles),
-                    Some(&server_profiles),
-                    cookie,
-                );
-                let (client_key, client_profile) =
-                    client.keying_material.expect("client SRTP keys");
-                let (server_key, server_profile) =
-                    server.keying_material.expect("server SRTP keys");
-                assert_eq!(client_profile, expected, "{name}, cookie={cookie}");
-                assert_eq!(server_profile, client_profile, "{name}");
-                assert_eq!(client_key, server_key, "{name}");
-                assert_eq!(
-                    client_key.len(),
-                    client_profile.keying_material_len(),
-                    "{name}"
-                );
+                for (preference, expected) in expected {
+                    let (client, server) = handshake_with_srtp(
+                        client_new,
+                        server_new,
+                        Some(&client_profiles),
+                        Some(&server_profiles),
+                        preference,
+                        cookie,
+                    );
+                    let (client_key, client_profile) =
+                        client.keying_material.expect("client SRTP keys");
+                    let (server_key, server_profile) =
+                        server.keying_material.expect("server SRTP keys");
+                    assert_eq!(
+                        client_profile, expected,
+                        "{name}, {preference:?}, cookie={cookie}"
+                    );
+                    assert_eq!(server_profile, client_profile, "{name}");
+                    assert_eq!(client_key, server_key, "{name}");
+                    assert_eq!(
+                        client_key.len(),
+                        client_profile.keying_material_len(),
+                        "{name}"
+                    );
+                }
             }
         }
     }
@@ -65,6 +71,7 @@ fn auto_configured_srtp_client_order_and_default_server_behavior() {
             Dtls::new_13,
             Some(&client_profiles),
             None,
+            AlgorithmPreference::PreferServer,
             true,
         );
         assert_eq!(
@@ -79,6 +86,7 @@ fn auto_configured_srtp_client_order_and_default_server_behavior() {
             server_new,
             Some(&[AEAD_AES_128_GCM, AES128_CM_SHA1_80]),
             None,
+            AlgorithmPreference::PreferServer,
             true,
         );
         assert_eq!(
@@ -97,6 +105,7 @@ fn auto_disjoint_srtp_profiles_complete_without_srtp_keys() {
             server_new,
             Some(&[SrtpProfile::AES128_CM_SHA1_80]),
             Some(&[SrtpProfile::AEAD_AES_256_GCM]),
+            AlgorithmPreference::default(),
             true,
         );
         assert!(client.keying_material.is_none(), "{name}");
@@ -109,7 +118,14 @@ fn empty_srtp_profiles_complete_without_srtp_keys() {
     let disabled = Some(&[][..]);
     for (name, client_new, server_new) in SRTP_MODES {
         for (offer, accept) in [(disabled, None), (None, disabled)] {
-            let (client, server) = handshake_with_srtp(client_new, server_new, offer, accept, true);
+            let (client, server) = handshake_with_srtp(
+                client_new,
+                server_new,
+                offer,
+                accept,
+                AlgorithmPreference::default(),
+                true,
+            );
             assert!(client.keying_material.is_none(), "{name}");
             assert!(server.keying_material.is_none(), "{name}");
         }

@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{CertificateError, Config, Dtls, DtlsCertificate, Error, SrtpProfile};
+use dimpl::{
+    AlgorithmPreference, CertificateError, Config, Dtls, DtlsCertificate, Error, SrtpProfile,
+};
 
 use crate::common::*;
 use crate::shared::{SRTP_PROFILE_CASES, handshake_with_srtp};
@@ -12,19 +14,24 @@ use crate::shared::{SRTP_PROFILE_CASES, handshake_with_srtp};
 fn dtls13_configured_srtp_order_and_allowlist() {
     for cookie in [false, true] {
         for (client_profiles, server_profiles, expected) in SRTP_PROFILE_CASES {
-            let (client, server) = handshake_with_srtp(
-                Dtls::new_13,
-                Dtls::new_13,
-                Some(&client_profiles),
-                Some(&server_profiles),
-                cookie,
-            );
-            let (client_key, client_profile) = client.keying_material.expect("client SRTP keys");
-            let (server_key, server_profile) = server.keying_material.expect("server SRTP keys");
-            assert_eq!(client_profile, expected, "cookie={cookie}");
-            assert_eq!(server_profile, client_profile);
-            assert_eq!(client_key, server_key);
-            assert_eq!(client_key.len(), client_profile.keying_material_len());
+            for (preference, expected) in expected {
+                let (client, server) = handshake_with_srtp(
+                    Dtls::new_13,
+                    Dtls::new_13,
+                    Some(&client_profiles),
+                    Some(&server_profiles),
+                    preference,
+                    cookie,
+                );
+                let (client_key, client_profile) =
+                    client.keying_material.expect("client SRTP keys");
+                let (server_key, server_profile) =
+                    server.keying_material.expect("server SRTP keys");
+                assert_eq!(client_profile, expected, "{preference:?}, cookie={cookie}");
+                assert_eq!(server_profile, client_profile);
+                assert_eq!(client_key, server_key);
+                assert_eq!(client_key.len(), client_profile.keying_material_len());
+            }
         }
     }
 }
@@ -46,6 +53,7 @@ fn dtls13_configured_srtp_client_order_and_default_server_behavior() {
             Dtls::new_13,
             Some(&client_profiles),
             None,
+            AlgorithmPreference::PreferServer,
             true,
         );
         assert_eq!(
@@ -59,6 +67,7 @@ fn dtls13_configured_srtp_client_order_and_default_server_behavior() {
         Dtls::new_13,
         Some(&[AEAD_AES_128_GCM, AES128_CM_SHA1_80]),
         None,
+        AlgorithmPreference::PreferServer,
         true,
     );
     assert_eq!(
@@ -75,6 +84,7 @@ fn dtls13_disjoint_srtp_profiles_complete_without_srtp_keys() {
         Dtls::new_13,
         Some(&[SrtpProfile::AES128_CM_SHA1_80]),
         Some(&[SrtpProfile::AEAD_AES_256_GCM]),
+        AlgorithmPreference::default(),
         true,
     );
     assert!(client.keying_material.is_none());
@@ -241,18 +251,22 @@ mod pqc {
     ) {
         let now = Instant::now();
         let cert = || generate_self_signed_certificate().expect("certificate");
-        let make_config = |provider: &CryptoProvider| {
+        let make_config = |provider: &CryptoProvider, groups: [NamedGroup; 2]| {
             Arc::new(
                 Config::builder()
                     .with_crypto_provider(provider.clone())
-                    .kx_groups(&[NamedGroup::X25519, NamedGroup::X25519MLKEM768])
+                    .kx_groups(&groups)
+                    .algorithm_preference(AlgorithmPreference::PreferServer)
                     .use_server_cookie(cookie)
                     .build()
                     .expect("hybrid config"),
             )
         };
-        let mut client = new_client(make_config(client_provider), cert(), now);
-        let mut server = new_server(make_config(server_provider), cert(), now);
+        let (classical, hybrid) = (NamedGroup::X25519, NamedGroup::X25519MLKEM768);
+        let client_config = make_config(client_provider, [classical, hybrid]);
+        let server_config = make_config(server_provider, [hybrid, classical]);
+        let mut client = new_client(client_config, cert(), now);
+        let mut server = new_server(server_config, cert(), now);
         client.set_active(true);
         server.handle_timeout(now).expect("start server");
         assert!(drain_outputs(&mut server).packets.is_empty());

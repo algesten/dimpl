@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use dimpl::Dtls;
 #[cfg(feature = "rcgen")]
-use dimpl::{Config, SrtpProfile};
+use dimpl::{AlgorithmPreference, Config, SrtpProfile};
 
 use crate::common::*;
 #[cfg(feature = "rcgen")]
@@ -16,19 +16,24 @@ use crate::shared::{SRTP_PROFILE_CASES, handshake_with_srtp};
 fn dtls12_configured_srtp_order_and_allowlist() {
     for cookie in [false, true] {
         for (client_profiles, server_profiles, expected) in SRTP_PROFILE_CASES {
-            let (client, server) = handshake_with_srtp(
-                Dtls::new_12,
-                Dtls::new_12,
-                Some(&client_profiles),
-                Some(&server_profiles),
-                cookie,
-            );
-            let (client_key, client_profile) = client.keying_material.expect("client SRTP keys");
-            let (server_key, server_profile) = server.keying_material.expect("server SRTP keys");
-            assert_eq!(client_profile, expected, "cookie={cookie}");
-            assert_eq!(server_profile, client_profile);
-            assert_eq!(client_key, server_key);
-            assert_eq!(client_key.len(), client_profile.keying_material_len());
+            for (preference, expected) in expected {
+                let (client, server) = handshake_with_srtp(
+                    Dtls::new_12,
+                    Dtls::new_12,
+                    Some(&client_profiles),
+                    Some(&server_profiles),
+                    preference,
+                    cookie,
+                );
+                let (client_key, client_profile) =
+                    client.keying_material.expect("client SRTP keys");
+                let (server_key, server_profile) =
+                    server.keying_material.expect("server SRTP keys");
+                assert_eq!(client_profile, expected, "{preference:?}, cookie={cookie}");
+                assert_eq!(server_profile, client_profile);
+                assert_eq!(client_key, server_key);
+                assert_eq!(client_key.len(), client_profile.keying_material_len());
+            }
         }
     }
 }
@@ -44,6 +49,7 @@ fn dtls12_configured_srtp_default_server_behavior() {
             SrtpProfile::AES128_CM_SHA1_80,
         ]),
         None,
+        AlgorithmPreference::PreferServer,
         true,
     );
     assert_eq!(
@@ -61,6 +67,7 @@ fn dtls12_disjoint_srtp_profiles_complete_without_srtp_keys() {
         Dtls::new_12,
         Some(&[SrtpProfile::AES128_CM_SHA1_80]),
         Some(&[SrtpProfile::AEAD_AES_256_GCM]),
+        AlgorithmPreference::default(),
         true,
     );
     assert!(client.keying_material.is_none());

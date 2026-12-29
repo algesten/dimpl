@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Add `ConfigBuilder::algorithm_preference`; servers now select all algorithms in their own order by default (breaking)
   * Run DTLS 1.3 interop tests against OpenSSL 4.1 #243
   * Send certificate chains and emit peer intermediates before the leaf #241
   * Fix server panic when a packet arrives before the first timeout #240

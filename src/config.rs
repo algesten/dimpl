@@ -52,6 +52,35 @@ pub enum Psk {
     },
 }
 
+/// Whose preference order a server follows when it selects from a client's offer.
+///
+/// Either way, only algorithms that both sides support are selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlgorithmPreference {
+    /// Select the first algorithm in the client's order that the server supports.
+    PreferClient,
+    /// Select the first algorithm in the server's order that the client offered.
+    #[default]
+    PreferServer,
+}
+
+impl AlgorithmPreference {
+    /// Select a mutually supported algorithm, or `None` if there is no overlap.
+    pub(crate) fn select<T: Copy + PartialEq>(
+        self,
+        client: &[T],
+        mut server: impl Iterator<Item = T>,
+    ) -> Option<T> {
+        match self {
+            Self::PreferClient => server
+                .filter_map(|ours| client.iter().position(|theirs| *theirs == ours))
+                .min()
+                .map(|index| client[index]),
+            Self::PreferServer => server.find(|ours| client.contains(ours)),
+        }
+    }
+}
+
 #[cfg(all(test, feature = "aws-lc-rs"))]
 use crate::crypto::aws_lc_rs;
 
@@ -79,6 +108,7 @@ pub struct Config {
     dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
     kx_groups: Vec<&'static dyn SupportedKxGroup>,
     srtp_profiles: Option<Vec<SrtpProfile>>,
+    algorithm_preference: AlgorithmPreference,
     psk: Option<Psk>,
 }
 
@@ -102,6 +132,7 @@ impl Config {
             dtls13_cipher_suites: None,
             kx_groups: None,
             srtp_profiles: None,
+            algorithm_preference: AlgorithmPreference::default(),
             psk: None,
         }
     }
@@ -290,6 +321,14 @@ impl Config {
         self.srtp_profiles.as_deref()
     }
 
+    /// Whose preference order a server follows when selecting algorithms.
+    ///
+    /// Defaults to [`AlgorithmPreference::PreferServer`].
+    #[inline(always)]
+    pub fn algorithm_preference(&self) -> AlgorithmPreference {
+        self.algorithm_preference
+    }
+
     pub(crate) fn effective_srtp_profiles(&self) -> &[SrtpProfile] {
         self.srtp_profiles().unwrap_or(SrtpProfile::ALL)
     }
@@ -348,6 +387,7 @@ pub struct ConfigBuilder {
     dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
     kx_groups: Option<Vec<NamedGroup>>,
     srtp_profiles: Option<Vec<SrtpProfile>>,
+    algorithm_preference: AlgorithmPreference,
     psk: Option<Psk>,
 }
 
@@ -527,8 +567,8 @@ impl ConfigBuilder {
 
     /// Replace the default SRTP profile list with the supplied list and order.
     ///
-    /// Clients advertise this order; servers select their first shared profile
-    /// in this order for both DTLS 1.2 and 1.3.
+    /// Clients advertise this order. Servers select their first shared profile in
+    /// this order, unless set to [`AlgorithmPreference::PreferClient`].
     /// An empty list disables DTLS-SRTP.
     /// The list must contain no duplicates; otherwise
     /// [`Self::build`] returns [`ConfigError::InvalidSrtpProfiles`].
@@ -563,13 +603,28 @@ impl ConfigBuilder {
     /// Explicit DTLS 1.3 clients send a share for the first group, fragmenting
     /// the ClientHello as needed. Auto clients start with a classical share
     /// and advertise the hybrid group for a HelloRetryRequest.
-    /// DTLS 1.2 servers select their first mutually supported classical group.
-    /// DTLS 1.3 servers first select their most preferred mutually supported
-    /// post-quantum group and request its share if needed. If none is shared,
-    /// they accept the first usable classical share in client order, or request
-    /// their first mutually supported classical group when no share is usable.
+    /// Servers select their first shared group in this order, unless set to
+    /// [`AlgorithmPreference::PreferClient`].
     pub fn kx_groups(mut self, groups: &[NamedGroup]) -> Self {
         self.kx_groups = Some(groups.to_vec());
+        self
+    }
+
+    /// Set whose preference order a server follows when selecting algorithms.
+    ///
+    /// Applies to the cipher suite, key exchange group and SRTP profile, and to
+    /// the hash of the DTLS 1.2 server signature. Clients ignore this setting.
+    ///
+    /// The server's own order is the crypto provider's order for cipher suites,
+    /// [`Self::kx_groups`] for groups, [`Self::srtp_profiles`] for SRTP profiles,
+    /// and the certificate key's native hash first for signatures.
+    ///
+    /// A DTLS 1.3 server requests the selected group with a HelloRetryRequest,
+    /// costing a round trip, if the client did not send a key share for it.
+    ///
+    /// Defaults to [`AlgorithmPreference::PreferServer`].
+    pub fn algorithm_preference(mut self, preference: AlgorithmPreference) -> Self {
+        self.algorithm_preference = preference;
         self
     }
 
@@ -731,6 +786,7 @@ impl ConfigBuilder {
             dtls13_cipher_suites: self.dtls13_cipher_suites,
             kx_groups,
             srtp_profiles: self.srtp_profiles,
+            algorithm_preference: self.algorithm_preference,
             psk: self.psk,
         })
     }
@@ -782,6 +838,7 @@ impl fmt::Debug for Config {
             .field("dtls13_cipher_suites", &self.dtls13_cipher_suites)
             .field("kx_groups", &self.kx_groups)
             .field("srtp_profiles", &self.srtp_profiles)
+            .field("algorithm_preference", &self.algorithm_preference)
             .field("psk", &self.psk)
             .finish()
     }
@@ -808,6 +865,7 @@ impl fmt::Debug for ConfigBuilder {
             .field("dtls13_cipher_suites", &self.dtls13_cipher_suites)
             .field("kx_groups", &self.kx_groups)
             .field("srtp_profiles", &self.srtp_profiles)
+            .field("algorithm_preference", &self.algorithm_preference)
             .field("psk", &self.psk)
             .finish()
     }
