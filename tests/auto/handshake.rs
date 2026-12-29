@@ -6,7 +6,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::{, Dtls, Error, Output, SrtpProfile};
 use dimpl::crypto::{Dtls12CipherSuite, Dtls13CipherSuite, SignatureScheme};
 use dimpl::{AlgorithmPreference, Config, Dtls, DtlsCipherSuite, DtlsSignatureScheme, Error, HashAlgorithm};
 use dimpl::{NamedGroup, Output, PeerAuthentication, ProtocolVersion, SignatureAlgorithm, SrtpProfile};

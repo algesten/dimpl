@@ -60,8 +60,8 @@ pub fn handshake_with_srtp(
     handshake_with_config(
         client_new,
         server_new,
-        config(client_profiles, cookie),
-        config(server_profiles, cookie),
+        config(client_profiles, preference, cookie),
+        config(server_profiles, preference, cookie),
     )
 }
 
@@ -75,12 +75,12 @@ pub fn handshake_with_config(
     let client_cert = generate_self_signed_certificate().expect("client certificate");
     let server_cert = generate_self_signed_certificate().expect("server certificate");
     let mut client = client_new(
-        config(client_profiles, preference, cookie),
+        client_config,
         client_cert,
         now,
     );
     let mut server = server_new(
-        config(server_profiles, preference, cookie),
+        server_config,
         server_cert,
         now,
     );
