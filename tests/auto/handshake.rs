@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dimpl::crypto::{Dtls12CipherSuite, Dtls13CipherSuite, SignatureScheme};
-use dimpl::{AlgorithmPreference, Config, Dtls, DtlsCipherSuite, DtlsSignatureScheme, Error, HashAlgorithm};
-use dimpl::{NamedGroup, Output, PeerAuthentication, ProtocolVersion, SignatureAlgorithm, SrtpProfile};
+use dimpl::{AlgorithmPreference, Config, Dtls, DtlsCipherSuite, DtlsSignatureScheme, Error};
+use dimpl::{HashAlgorithm, NamedGroup, Output, PeerAuthentication, ProtocolVersion};
+use dimpl::{SignatureAlgorithm, SrtpProfile};
 
 use crate::common::*;
 use crate::shared::{Constructor, SRTP_PROFILE_CASES, handshake_with_config, handshake_with_srtp};

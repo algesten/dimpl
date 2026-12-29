@@ -74,16 +74,8 @@ pub fn handshake_with_config(
     let mut now = Instant::now();
     let client_cert = generate_self_signed_certificate().expect("client certificate");
     let server_cert = generate_self_signed_certificate().expect("server certificate");
-    let mut client = client_new(
-        client_config,
-        client_cert,
-        now,
-    );
-    let mut server = server_new(
-        server_config,
-        server_cert,
-        now,
-    );
+    let mut client = client_new(client_config, client_cert, now);
+    let mut server = server_new(server_config, server_cert, now);
     client.set_active(true);
     server.set_active(false);
     let mut client_state = DrainedOutputs::default();
