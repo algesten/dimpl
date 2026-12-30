@@ -132,7 +132,7 @@ enum PollOutput<'a> {
 
 impl Engine {
     pub fn new(config: Arc<Config>, auth: AuthMode) -> Self {
-        let mut rng = SeededRng::new(config.rng_seed(), config.crypto_provider().secure_random);
+        let mut rng = SeededRng::from_config(&config);
 
         let timers = HandshakeTimers::new(&config, &mut rng);
 
@@ -1505,10 +1505,11 @@ mod tests {
     }
 
     fn resend_engine(now: Instant) -> Engine {
-        let config = Config::builder()
-            .dangerously_set_rng_seed(42)
-            .build()
-            .expect("valid config");
+        #[cfg(feature = "seeded-rng")]
+        let builder = Config::builder().dangerously_set_rng_seed(42);
+        #[cfg(not(feature = "seeded-rng"))]
+        let builder = Config::builder();
+        let config = builder.build().expect("valid config");
         let mut engine = Engine::new(Arc::new(config), AuthMode::Psk);
         engine.peer_handshake_seq_no = 3;
         engine.flight_begin(4);
@@ -1799,12 +1800,11 @@ mod tests {
     #[test]
     fn timing_resend_queue_failure_is_fatal() {
         let now = Instant::now();
-        let config = Arc::new(
-            Config::builder()
-                .dangerously_set_rng_seed(42)
-                .build()
-                .expect("valid config"),
-        );
+        #[cfg(feature = "seeded-rng")]
+        let builder = Config::builder().dangerously_set_rng_seed(42);
+        #[cfg(not(feature = "seeded-rng"))]
+        let builder = Config::builder();
+        let config = Arc::new(builder.build().expect("valid config"));
         let mut engine = Engine::new(config, AuthMode::Psk);
         engine.flight_begin(1);
         engine

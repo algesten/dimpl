@@ -19,12 +19,19 @@ jobs:
         os: [ubuntu-latest]
         rust: [stable, beta, 1.89.0]
         # rcgen enables certificate-dependent tests, with each provider.
-        feature: ["aws-lc-rs,rcgen", "rust-crypto", "rust-crypto,rcgen"]
+        feature: ["aws-lc-rs,rcgen,seeded-rng", "rust-crypto,seeded-rng", "rust-crypto,rcgen,seeded-rng"]
         include:
-          # Building without a crypto provider only needs one check.
+          # Building without a crypto provider or seeded-rng only needs one check.
           - os: ubuntu-latest
             rust: stable
             feature: ""
+          # Crypto providers without seeded-rng (no rand under aws-lc-rs).
+          - os: ubuntu-latest
+            rust: stable
+            feature: "aws-lc-rs,rcgen"
+          - os: ubuntu-latest
+            rust: stable
+            feature: "rust-crypto,rcgen"
           # rcgen can also be used with a caller-provided crypto backend.
           - os: ubuntu-latest
             rust: stable
@@ -32,10 +39,10 @@ jobs:
           # Cover other platforms once using the default feature set.
           - os: macos-latest
             rust: stable
-            feature: "aws-lc-rs,rcgen"
+            feature: "aws-lc-rs,rcgen,seeded-rng"
           - os: windows-latest
             rust: stable
-            feature: "aws-lc-rs,rcgen"
+            feature: "aws-lc-rs,rcgen,seeded-rng"
 
     runs-on: ${{ matrix.os }}
     env:
@@ -100,6 +107,15 @@ jobs:
             tree=$(cargo tree --no-default-features --features "$features" -e normal,build --prefix none)
             if grep -E '^(aes|ccm) v' <<< "$tree"; then
               echo "::error::--features $features includes aes or ccm"
+              exit 1
+            fi
+          done
+      - name: no rand or chacha20 without seeded-rng or rust-crypto
+        run: |
+          for features in "" aws-lc-rs aws-lc-rs,rcgen rcgen; do
+            tree=$(cargo tree --no-default-features --features "$features" -e normal,build --prefix none)
+            if grep -E '^(rand|chacha20) v' <<< "$tree"; then
+              echo "::error::--features '$features' includes rand or chacha20"
               exit 1
             fi
           done

@@ -386,6 +386,7 @@ fn dtls13_survives_random_packet_loss_pattern() {
 
 /// Test selective retransmit: verify that only unACKed records are retransmitted.
 /// This test carefully controls packet delivery to verify the actual retransmit behavior.
+#[cfg(feature = "seeded-rng")]
 #[test]
 fn dtls13_selective_retransmit_only_missing_records() {
     use dimpl::certificate::generate_self_signed_certificate;
@@ -610,6 +611,7 @@ fn dtls13_selective_retransmit_only_missing_records() {
 /// Test that retransmission timeouts increase exponentially.
 /// Start a handshake but never deliver packets to the server.
 /// Record each timeout value and verify they increase monotonically.
+#[cfg(feature = "seeded-rng")]
 #[test]
 fn dtls13_retransmit_exponential_backoff() {
     use dimpl::certificate::generate_self_signed_certificate;

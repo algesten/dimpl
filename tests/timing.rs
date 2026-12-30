@@ -1,4 +1,8 @@
-#![cfg(all(feature = "rcgen", any(feature = "aws-lc-rs", feature = "rust-crypto")))]
+#![cfg(all(
+    feature = "rcgen",
+    feature = "seeded-rng",
+    any(feature = "aws-lc-rs", feature = "rust-crypto")
+))]
 
 use std::mem;
 use std::ops::Range;

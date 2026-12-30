@@ -1,6 +1,6 @@
 //! ACKs must stop retransmission even when they name an earlier transmission.
 
-#![cfg(feature = "rcgen")]
+#![cfg(all(feature = "rcgen", feature = "seeded-rng"))]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
