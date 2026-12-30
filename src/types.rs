@@ -25,7 +25,6 @@ pub type NamedGroupVec = ArrayVec<NamedGroup, { NamedGroup::supported().len() }>
 
 /// Parameters selected during a completed DTLS handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct NegotiatedParameters {
     /// The negotiated DTLS protocol version.
     pub protocol_version: ProtocolVersion,
