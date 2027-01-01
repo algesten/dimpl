@@ -271,6 +271,7 @@ pub use types::{
 mod dtls12;
 mod dtls13;
 
+pub use dtls12::message::SignatureAndHashAlgorithm;
 use dtls12::{Client as Client12, Server as Server12};
 use dtls13::{Client as Client13, Server as Server13};
 

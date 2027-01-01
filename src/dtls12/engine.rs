@@ -229,12 +229,9 @@ impl Engine {
                 .crypto_context
                 .get_key_exchange_group_info()
                 .map(|(_, group)| group),
-            peer_signature_scheme: self.peer_signature_algorithm.map(|algorithm| {
-                DtlsSignatureScheme::Dtls12 {
-                    hash: algorithm.hash,
-                    signature: algorithm.signature,
-                }
-            }),
+            peer_signature_scheme: self
+                .peer_signature_algorithm
+                .map(DtlsSignatureScheme::Dtls12),
             peer_authentication: if cipher_suite.is_psk() {
                 PeerAuthentication::Psk
             } else if self.peer_signature_algorithm.is_some() {

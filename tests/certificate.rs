@@ -11,7 +11,7 @@ use dimpl::crypto::{Buf, SignatureScheme, cert_named_group};
 use dimpl::crypto::{CryptoProvider, HashAlgorithm, NamedGroup, SignatureAlgorithm};
 use dimpl::crypto::{KeyProvider, SigningKey};
 use dimpl::{Config, Dtls, DtlsCertificate, DtlsSignatureScheme, NegotiatedParameters, Output};
-use dimpl::{PeerAuthentication, ProtocolVersion};
+use dimpl::{PeerAuthentication, ProtocolVersion, SignatureAndHashAlgorithm};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 const SCHEMES: [(SignatureScheme, HashAlgorithm, NamedGroup); 2] = [
@@ -317,10 +317,10 @@ fn dtls12_reports_the_hash_when_it_does_not_match_the_curve() {
     for side in [client, server] {
         assert_eq!(
             side.parameters.expect("parameters").peer_signature_scheme,
-            Some(DtlsSignatureScheme::Dtls12 {
-                hash: HashAlgorithm::SHA256,
-                signature: SignatureAlgorithm::ECDSA,
-            })
+            Some(DtlsSignatureScheme::Dtls12(SignatureAndHashAlgorithm::new(
+                HashAlgorithm::SHA256,
+                SignatureAlgorithm::ECDSA
+            )))
         );
     }
 }
@@ -380,10 +380,10 @@ fn assert_signature_scheme(
     context: &str,
 ) {
     let expected = if parameters.protocol_version == ProtocolVersion::DTLS1_2 {
-        DtlsSignatureScheme::Dtls12 {
-            hash: scheme.hash_algorithm(),
-            signature: SignatureAlgorithm::ECDSA,
-        }
+        DtlsSignatureScheme::Dtls12(SignatureAndHashAlgorithm::new(
+            scheme.hash_algorithm(),
+            SignatureAlgorithm::ECDSA,
+        ))
     } else {
         DtlsSignatureScheme::Dtls13(scheme)
     };

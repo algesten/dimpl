@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use dimpl::crypto::{Dtls12CipherSuite, Dtls13CipherSuite, SignatureScheme};
 use dimpl::{AlgorithmPreference, Config, Dtls, DtlsCipherSuite, DtlsSignatureScheme, Error};
 use dimpl::{HashAlgorithm, NamedGroup, Output, PeerAuthentication, ProtocolVersion};
-use dimpl::{SignatureAlgorithm, SrtpProfile};
+use dimpl::{SignatureAlgorithm, SignatureAndHashAlgorithm, SrtpProfile};
 
 use crate::common::*;
 use crate::shared::{Constructor, SRTP_PROFILE_CASES, handshake_with_config, handshake_with_srtp};
@@ -59,10 +59,10 @@ fn connected_reports_negotiated_parameters() {
             let (suite, signature) = if protocol_version == ProtocolVersion::DTLS1_2 {
                 (
                     DtlsCipherSuite::Dtls12(suite12),
-                    DtlsSignatureScheme::Dtls12 {
-                        hash: HashAlgorithm::SHA256,
-                        signature: SignatureAlgorithm::ECDSA,
-                    },
+                    DtlsSignatureScheme::Dtls12(SignatureAndHashAlgorithm::new(
+                        HashAlgorithm::SHA256,
+                        SignatureAlgorithm::ECDSA,
+                    )),
                 )
             } else {
                 (

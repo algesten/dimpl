@@ -12,6 +12,7 @@ use nom::IResult;
 use nom::bytes::complete::take;
 use nom::number::complete::{be_u8, be_u16};
 
+use crate::SignatureAndHashAlgorithm;
 use crate::buffer::Buf;
 use crate::crypto::{Dtls12CipherSuite, SrtpProfile};
 use crate::time_tricks::InstantExt;
@@ -61,12 +62,7 @@ pub enum DtlsSignatureScheme {
     /// A DTLS 1.2 hash and signature algorithm pair.
     ///
     /// Unlike DTLS 1.3 schemes, this does not indicate the curve of an ECDSA key.
-    Dtls12 {
-        /// The hash algorithm.
-        hash: HashAlgorithm,
-        /// The signature algorithm.
-        signature: SignatureAlgorithm,
-    },
+    Dtls12(SignatureAndHashAlgorithm),
     /// A DTLS 1.3 signature scheme, which for ECDSA also identifies the curve.
     Dtls13(SignatureScheme),
 }

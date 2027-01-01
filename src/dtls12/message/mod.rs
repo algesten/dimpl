@@ -341,28 +341,34 @@ impl fmt::Debug for ClientCertificateType {
 pub type SignatureAndHashAlgorithmVec =
     ArrayVec<SignatureAndHashAlgorithm, { SignatureAndHashAlgorithm::supported().len() }>;
 
+/// A DTLS 1.2 signature and hash pair. For ECDSA, the signing curve is independent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SignatureAndHashAlgorithm {
+    /// Hash used to sign the handshake.
     pub hash: HashAlgorithm,
+    /// Signature algorithm used with the hash.
     pub signature: SignatureAlgorithm,
 }
 
 impl SignatureAndHashAlgorithm {
+    /// Combine a hash and signature algorithm.
     pub const fn new(hash: HashAlgorithm, signature: SignatureAlgorithm) -> Self {
         SignatureAndHashAlgorithm { hash, signature }
     }
 
+    /// Decode the two-byte DTLS 1.2 wire value.
     pub fn from_u16(value: u16) -> Self {
         let hash = HashAlgorithm::from_u8((value >> 8) as u8);
         let signature = SignatureAlgorithm::from_u8(value as u8);
         SignatureAndHashAlgorithm { hash, signature }
     }
 
+    /// Encode the hash in the high byte and the signature in the low byte.
     pub fn as_u16(&self) -> u16 {
         ((self.hash.as_u8() as u16) << 8) | (self.signature.as_u8() as u16)
     }
 
-    pub fn parse(input: &[u8]) -> IResult<&[u8], SignatureAndHashAlgorithm> {
+    pub(super) fn parse(input: &[u8]) -> IResult<&[u8], SignatureAndHashAlgorithm> {
         let (input, value) = be_u16(input)?;
         Ok((input, SignatureAndHashAlgorithm::from_u16(value)))
     }
