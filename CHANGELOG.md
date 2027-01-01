@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Report negotiated parameters and peer authentication in `Output::Connected` (breaking) #247
   * Prefer server algorithm order by default and honor configured cipher order (breaking) #248
   * Run DTLS 1.3 interop tests against OpenSSL 4.1 #243
   * Send certificate chains and emit peer intermediates before the leaf #241

@@ -3,11 +3,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dimpl::SrtpProfile;
 use dimpl::{AlgorithmPreference, CertificateError, Config, Dtls, DtlsCertificate, Error};
+use dimpl::{PeerAuthentication, SrtpProfile};
 
 use crate::common::*;
-use crate::shared::{SRTP_PROFILE_CASES, handshake_with_srtp};
+use crate::shared::{SRTP_PROFILE_CASES, handshake_with_config, handshake_with_srtp};
 
 #[test]
 fn dtls13_configured_srtp_order_and_allowlist() {
@@ -88,6 +88,10 @@ fn dtls13_disjoint_srtp_profiles_complete_without_srtp_keys() {
     );
     assert!(client.keying_material.is_none());
     assert!(server.keying_material.is_none());
+    let client = client.negotiated_parameters.expect("client parameters");
+    let server = server.negotiated_parameters.expect("server parameters");
+    assert_eq!(client.srtp_profile, None);
+    assert_eq!(client, server);
 }
 
 #[test]
@@ -145,21 +149,23 @@ fn dtls13_empty_client_certificate_is_rejected_when_required() {
 
 #[test]
 fn dtls13_client_certificate_not_required() {
-    use dimpl::certificate::generate_self_signed_certificate;
-
-    let now = Instant::now();
-    let client_cert = generate_self_signed_certificate().expect("gen client cert");
-    let server_cert = generate_self_signed_certificate().expect("gen server cert");
     let config = Arc::new(
         Config::builder()
             .require_client_certificate(false)
             .build()
             .expect("build config"),
     );
-    let mut client = Dtls::new_13(Arc::clone(&config), client_cert, now);
-    client.set_active(true);
-    let mut server = Dtls::new_13(config, server_cert, now);
-    complete_dtls13_handshake(&mut client, &mut server, now);
+    let (client, server) =
+        handshake_with_config(Dtls::new_13, Dtls::new_13, Arc::clone(&config), config);
+    let client = client.negotiated_parameters.expect("client parameters");
+    let server = server.negotiated_parameters.expect("server parameters");
+    assert_eq!(client.peer_authentication, PeerAuthentication::Certificate);
+    assert!(client.peer_signature_scheme.is_some());
+    assert_eq!(
+        server.peer_authentication,
+        PeerAuthentication::Unauthenticated
+    );
+    assert_eq!(server.peer_signature_scheme, None);
 }
 
 #[cfg(all(feature = "rcgen", feature = "aws-lc-rs"))]

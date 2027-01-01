@@ -986,6 +986,9 @@ impl State {
                 &server.client_certificates[0],
             )
             .map_err(Error::CryptoError)?;
+        server
+            .engine
+            .set_peer_signature_algorithm(signature_algorithm);
 
         debug!("Client CertificateVerify verified successfully");
 
@@ -1135,7 +1138,12 @@ impl State {
 
         // Handshake complete
         debug!("Handshake complete; ready for application data");
-        server.local_events.push_back(LocalEvent::Connected);
+        let parameters = server
+            .engine
+            .negotiated_parameters(server.negotiated_srtp_profile)?;
+        server
+            .local_events
+            .push_back(LocalEvent::Connected(parameters));
 
         // Emit SRTP keying material if negotiated
         if let Some(profile) = server.negotiated_srtp_profile {

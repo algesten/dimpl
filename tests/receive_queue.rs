@@ -85,7 +85,7 @@ fn drain(endpoint: &mut Dtls, observed: &mut Observed) {
     loop {
         match endpoint.poll_output(&mut buffer) {
             Output::Packet(packet) => observed.packets.push(packet.to_vec()),
-            Output::Connected => observed.connected = true,
+            Output::Connected(_) => observed.connected = true,
             Output::ApplicationData(data) => observed.app_data.push(data.to_vec()),
             Output::Timeout(_) => return,
             _ => {}

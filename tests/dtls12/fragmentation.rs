@@ -102,7 +102,7 @@ fn run_client_server_with_mtu(mtu: usize) -> (usize, usize) {
                         panic!("Server failed to handle client packet: {:?}", e);
                     }
                 }
-                Output::Connected => {
+                Output::Connected(_) => {
                     client_connected = true;
                 }
                 Output::PeerCert(_cert) => {

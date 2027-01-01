@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
+use dimpl::PskResolver;
 use dimpl::crypto::{Dtls12CipherSuite, NamedGroup};
-use dimpl::{Config, Dtls, Error, PskResolver};
+use dimpl::{Config, Dtls, DtlsCipherSuite, Error, PeerAuthentication, ProtocolVersion};
 
 use crate::common::{deliver_packets, drain_outputs};
 use crate::ossl_helper::{DtlsEvent, OsslDtlsImpl};
@@ -56,6 +57,8 @@ fn self_handshake(suite: Dtls12CipherSuite) {
 
     let mut client_connected = false;
     let mut server_connected = false;
+    let mut client_parameters = None;
+    let mut server_parameters = None;
 
     for _ in 0..60 {
         client.handle_timeout(Instant::now()).unwrap();
@@ -65,6 +68,7 @@ fn self_handshake(suite: Dtls12CipherSuite) {
         let client_out = drain_outputs(&mut client);
         if client_out.connected {
             client_connected = true;
+            client_parameters = client_out.negotiated_parameters;
         }
         deliver_packets(&client_out.packets, &mut server);
 
@@ -72,6 +76,7 @@ fn self_handshake(suite: Dtls12CipherSuite) {
         let server_out = drain_outputs(&mut server);
         if server_out.connected {
             server_connected = true;
+            server_parameters = server_out.negotiated_parameters;
         }
         deliver_packets(&server_out.packets, &mut client);
 
@@ -82,6 +87,13 @@ fn self_handshake(suite: Dtls12CipherSuite) {
 
     assert!(client_connected, "PSK client should connect ({suite:?})");
     assert!(server_connected, "PSK server should connect ({suite:?})");
+    let parameters = client_parameters.expect("client parameters");
+    assert_eq!(server_parameters, Some(parameters));
+    assert_eq!(parameters.protocol_version, ProtocolVersion::DTLS1_2);
+    assert_eq!(parameters.dtls_cipher_suite, DtlsCipherSuite::Dtls12(suite));
+    assert_eq!(parameters.key_exchange_group.is_some(), suite.has_ecc());
+    assert_eq!(parameters.peer_signature_scheme, None);
+    assert_eq!(parameters.peer_authentication, PeerAuthentication::Psk);
 }
 
 /// Returns (client_config, server_config) for PSK tests.

@@ -161,7 +161,7 @@ fn run_dimpl_client_vs_ossl_server_for_suite(suite: Dtls12CipherSuite) {
                         .handle_receive(data, &mut server_events)
                         .expect("Server failed to handle client packet");
                 }
-                Output::Connected => {
+                Output::Connected(_) => {
                     client_connected = true;
                 }
                 Output::Timeout(_) => break,
@@ -282,7 +282,7 @@ fn run_ossl_client_vs_dimpl_server_for_suite(suite: Dtls12CipherSuite) {
                         .handle_receive(data, &mut client_events)
                         .expect("Client failed to handle server packet");
                 }
-                Output::Connected => {
+                Output::Connected(_) => {
                     server_connected = true;
                 }
                 Output::Timeout(_) => break,

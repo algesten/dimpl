@@ -114,7 +114,7 @@ client.handle_timeout(now);
 loop {
     match client.poll_output(&mut buf) {
         Output::Packet(data) => { /* send to peer */ }
-        Output::Connected => { /* handshake complete */ }
+        Output::Connected(_) => { /* handshake complete */ }
         Output::Timeout(when) => break,
     }
 }

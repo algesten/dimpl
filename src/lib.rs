@@ -139,8 +139,11 @@
 //!                     out_buf.resize(needed, 0);
 //!                 }
 //!                 Output::Timeout(t) => { next_wake = Some(t); break; }
-//!                 Output::Connected => {
-//!                     // DTLS established — application may start sending
+//!                 Output::Connected(_parameters) => {
+//!                     // DTLS established — application may start sending.
+//!                     // Parameters contain the protocol version, cipher suite,
+//!                     // optional SRTP profile and key exchange group, and the
+//!                     // peer's signature scheme and authentication method.
 //!                 }
 //!                 Output::Intermediate(_der) => {
 //!                     // Save this intermediate for validation at PeerCert.
@@ -259,7 +262,8 @@ use std::time::Instant;
 // Shared types used by both DTLS versions
 mod types;
 pub use types::{
-    CompressionMethod, ContentType, HashAlgorithm, NamedGroup, ProtocolVersion, Sequence,
+    CompressionMethod, ContentType, DtlsCipherSuite, DtlsSignatureScheme, HashAlgorithm,
+    NamedGroup, NegotiatedParameters, PeerAuthentication, ProtocolVersion, Sequence,
     SignatureAlgorithm,
 };
 
@@ -267,6 +271,7 @@ pub use types::{
 mod dtls12;
 mod dtls13;
 
+pub use dtls12::message::SignatureAndHashAlgorithm;
 use dtls12::{Client as Client12, Server as Server12};
 use dtls13::{Client as Client13, Server as Server13};
 
@@ -965,8 +970,8 @@ pub enum Output<'a> {
     /// This is always the last variant returned by a poll cycle.
     /// Internal state is only consistent after reaching `Timeout`.
     Timeout(Instant),
-    /// The handshake completed and the connection is established.
-    Connected,
+    /// The handshake completed with the supplied negotiated parameters.
+    Connected(NegotiatedParameters),
     /// An intermediate certificate sent by the peer, in DER encoding.
     ///
     /// These events arrive in reverse wire order, ending with the issuer
@@ -992,7 +997,7 @@ impl fmt::Debug for Output<'_> {
             Self::Packet(v) => write!(f, "Packet({})", v.len()),
             Self::BufferTooSmall { needed } => write!(f, "BufferTooSmall({needed})"),
             Self::Timeout(v) => write!(f, "Timeout({:?})", v),
-            Self::Connected => write!(f, "Connected"),
+            Self::Connected(v) => f.debug_tuple("Connected").field(v).finish(),
             Self::Intermediate(v) => write!(f, "Intermediate({})", v.len()),
             Self::PeerCert(v) => write!(f, "PeerCert({})", v.len()),
             Self::KeyingMaterial(v, p) => write!(f, "KeyingMaterial({}, {:?})", v.len(), p),

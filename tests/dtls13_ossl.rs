@@ -65,7 +65,7 @@ fn exchange(dimpl_is_client: bool) {
             loop {
                 match dtls.poll_output(&mut buf) {
                     Output::Packet(data) => openssl.handle_receive(data, &mut events).unwrap(),
-                    Output::Connected => connected = true,
+                    Output::Connected(_) => connected = true,
                     Output::PeerCert(cert) => peer_cert = Some(cert.to_vec()),
                     Output::KeyingMaterial(km, profile) => {
                         dimpl_keys = Some((km.as_ref().to_vec(), profile));

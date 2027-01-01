@@ -57,19 +57,25 @@ pub fn handshake_with_srtp(
     preference: AlgorithmPreference,
     cookie: bool,
 ) -> (DrainedOutputs, DrainedOutputs) {
+    handshake_with_config(
+        client_new,
+        server_new,
+        config(client_profiles, preference, cookie),
+        config(server_profiles, preference, cookie),
+    )
+}
+
+pub fn handshake_with_config(
+    client_new: Constructor,
+    server_new: Constructor,
+    client_config: Arc<Config>,
+    server_config: Arc<Config>,
+) -> (DrainedOutputs, DrainedOutputs) {
     let mut now = Instant::now();
     let client_cert = generate_self_signed_certificate().expect("client certificate");
     let server_cert = generate_self_signed_certificate().expect("server certificate");
-    let mut client = client_new(
-        config(client_profiles, preference, cookie),
-        client_cert,
-        now,
-    );
-    let mut server = server_new(
-        config(server_profiles, preference, cookie),
-        server_cert,
-        now,
-    );
+    let mut client = client_new(client_config, client_cert, now);
+    let mut server = server_new(server_config, server_cert, now);
     client.set_active(true);
     server.set_active(false);
     let mut client_state = DrainedOutputs::default();
@@ -119,6 +125,9 @@ fn config(
 fn collect(endpoint: &mut Dtls, state: &mut DrainedOutputs) -> Vec<Vec<u8>> {
     let output = drain_outputs(endpoint);
     state.connected |= output.connected;
+    if let Some(parameters) = output.negotiated_parameters {
+        assert!(state.negotiated_parameters.replace(parameters).is_none());
+    }
     if let Some(keying_material) = output.keying_material {
         state.keying_material = Some(keying_material);
     }
