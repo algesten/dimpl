@@ -559,6 +559,12 @@ fn server_hello_version_inner(packet: &[u8]) -> Option<DetectedVersion> {
         let ext_len = u16::from_be_bytes([body[pos + 2], body[pos + 3]]) as usize;
         pos += 4;
 
+        // A length beyond the end of the message is a decode error:
+        // https://www.rfc-editor.org/rfc/rfc8446#section-6.2
+        if pos + ext_len > ext_end {
+            return None;
+        }
+
         if ext_type == 0x002B {
             // ServerHello supported_versions: just 2 bytes (selected_version)
             if ext_len >= 2 {
@@ -753,6 +759,29 @@ mod tests {
         pkt[len_pos + 1] = record_len as u8;
 
         assert_eq!(server_hello_version(&pkt), DetectedVersion::Dtls12);
+    }
+
+    #[test]
+    fn server_hello_with_truncated_supported_versions_is_unknown() {
+        let mut body = vec![0xFE, 0xFD]; // version
+        body.extend_from_slice(&[0u8; 32]); // random
+        body.push(0x00); // session_id length
+        body.extend_from_slice(&[0x13, 0x01]); // cipher_suite AES_128_GCM_SHA256
+        body.push(0x00); // compression
+        body.extend_from_slice(&[0x00, 0x04]); // extensions length
+        body.extend_from_slice(&[0x00, 0x2B]); // supported_versions
+        body.extend_from_slice(&[0x00, 0x02]); // length 2, but no value
+
+        let body_len = body.len() as u8;
+        let mut pkt = vec![0x16, 0xFE, 0xFD]; // handshake, DTLS 1.2
+        pkt.extend_from_slice(&[0u8; 8]); // epoch + seq
+        pkt.extend_from_slice(&[0x00, 12 + body_len]); // record length
+        pkt.extend_from_slice(&[2, 0x00, 0x00, body_len]); // ServerHello, length
+        pkt.extend_from_slice(&[0u8; 5]); // message_seq + fragment_offset
+        pkt.extend_from_slice(&[0x00, 0x00, body_len]); // fragment_length
+        pkt.extend_from_slice(&body);
+
+        assert_eq!(server_hello_version(&pkt), DetectedVersion::Unknown);
     }
 
     #[test]
