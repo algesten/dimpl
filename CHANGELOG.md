@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Fix DTLS 1.3 ChaCha20 record number panic with `rust-crypto` #255
   * Fix auto client panic on truncated `supported_versions` in ServerHello #254
   * Report negotiated parameters and peer authentication in `Output::Connected` (breaking) #247
   * Prefer server algorithm order by default and honor configured cipher order (breaking) #248
