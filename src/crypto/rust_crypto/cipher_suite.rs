@@ -3,7 +3,9 @@ use aes_gcm::aead::AeadInOut;
 use aes_gcm::aes::cipher::{BlockCipherEncrypt, KeyInit as BlockKeyInit};
 use aes_gcm::aes::{Aes128, Aes256};
 use aes_gcm::{Aes128Gcm, Aes256Gcm};
-use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
+use chacha20::cipher::{Block, KeyIvInit, StreamCipherCore};
+use chacha20::variants::Ietf;
+use chacha20::{ChaChaCore, R20};
 use chacha20poly1305::ChaCha20Poly1305 as ChaCha20Poly1305Aead;
 
 use super::super::{Cipher, SupportedDtls12CipherSuite, SupportedDtls13CipherSuite};
@@ -471,12 +473,16 @@ impl SupportedDtls13CipherSuite for Tls13ChaCha20Poly1305Sha256 {
         let key = chacha20::Key::try_from(sn_key).unwrap();
         let nonce = chacha20::Nonce::from(nonce);
 
-        let mut cipher = chacha20::ChaCha20::new(&key, &nonce);
-        // Seek to the correct block counter position (each block = 64 bytes)
-        cipher.seek(counter as u64 * 64);
+        // Use the block function directly. The stream cipher wrapper panics on the
+        // last block, and the peer controls the counter.
+        let mut cipher = ChaChaCore::<R20, Ietf>::new(&key, &nonce);
+        cipher.set_block_pos(counter);
+
+        let mut block = Block::<ChaChaCore<R20, Ietf>>::default();
+        cipher.write_keystream_block(&mut block);
 
         let mut out = [0u8; 16];
-        cipher.apply_keystream(&mut out);
+        out.copy_from_slice(&block[..16]);
         out
     }
 }
@@ -505,5 +511,17 @@ mod test {
             CryptoError::InvalidChacha20Poly1305KeySize { actual: 6 },
             result.unwrap_err()
         );
+    }
+
+    #[test]
+    fn chacha20_encrypt_sn_max_counter() {
+        // RFC 9001 Section 5.4.4: the first 4 sample bytes are the block counter.
+        // Expected mask computed with OpenSSL's chacha20.
+        let mut sample = [9; 16];
+        sample[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let mask = TLS13_CHACHA20_POLY1305_SHA256.encrypt_sn(&[7; 32], &sample);
+
+        assert_eq!(mask[..5], [0xf6, 0x64, 0xa9, 0x6a, 0x4e]);
     }
 }

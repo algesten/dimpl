@@ -454,4 +454,16 @@ mod test {
             result.unwrap_err()
         );
     }
+
+    #[test]
+    fn chacha20_encrypt_sn_max_counter() {
+        // RFC 9001 Section 5.4.4: the first 4 sample bytes are the block counter.
+        // Expected mask computed with OpenSSL's chacha20.
+        let mut sample = [9; 16];
+        sample[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let mask = TLS13_CHACHA20_POLY1305_SHA256.encrypt_sn(&[7; 32], &sample);
+
+        assert_eq!(mask[..5], [0xf6, 0x64, 0xa9, 0x6a, 0x4e]);
+    }
 }
